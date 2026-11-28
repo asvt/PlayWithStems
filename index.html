@@ -99,7 +99,7 @@
   .help-list li b{color:var(--text)}
   .help-list .ok{color:var(--ok);font-weight:700}
 
-  /* Maquette navigateur animée */
+/* Maquette navigateur animée */
   .browser{background:#15161c;border:1px solid var(--border);border-radius:14px;overflow:hidden;
            box-shadow:var(--shadow);font-size:.85rem}
   .b-bar{display:flex;align-items:center;gap:8px;background:#22232e;padding:10px 12px;border-bottom:1px solid var(--border)}
@@ -113,70 +113,75 @@
   .dl-ic{width:34px;height:34px;border-radius:8px;background:var(--accent);display:grid;place-items:center;color:#fff;font-weight:900}
   .dl-name{font-weight:700;font-size:.85rem}
   .dl-size{color:var(--muted);font-size:.75rem}
-  .dl-actions{margin-left:auto;display:flex;gap:8px}
+  .dl-actions{margin-left:auto;display:flex;gap:8px;position:relative}
   .mini{border:none;border-radius:8px;padding:7px 12px;font-size:.78rem;font-weight:700;cursor:default}
   .mini.keep{background:var(--accent);color:#fff}
   .mini.discard{background:transparent;color:var(--muted);border:1px solid var(--border)}
 
   /* bulle "Conserver quand même" */
-.bubble{position:absolute;right:14px;top:56px;background:#fff;color:#222;
-        border-radius:12px;padding:12px;width:215px;box-shadow:0 12px 30px rgba(0,0,0,.5);font-size:.78rem}
-.bubble::after{content:"";position:absolute;top:-8px;right:34px;border:8px solid transparent;border-bottom-color:#fff;border-top:0}
-.bubble .warn{color:#c0392b;font-weight:700;display:block;margin-bottom:6px}
-.bubble .keep2{display:block;width:100%;text-align:center;background:#2d2f3d;color:#fff;
-               border-radius:8px;padding:8px;margin-top:8px;font-weight:700}
+  .bubble{position:absolute;right:14px;top:56px;background:#fff;color:#222;
+          border-radius:12px;padding:12px;width:215px;box-shadow:0 12px 30px rgba(0,0,0,.5);
+          font-size:.78rem;opacity:0;animation:bubbleShow 7s infinite}
+  .bubble::after{content:"";position:absolute;top:-8px;right:34px;border:8px solid transparent;border-bottom-color:#fff;border-top:0}
+  .bubble .warn{color:#c0392b;font-weight:700;display:block;margin-bottom:6px}
+  .bubble .keep2{display:block;width:100%;text-align:center;background:#2d2f3d;color:#fff;
+                 border-radius:8px;padding:8px;margin-top:8px;font-weight:700;position:relative}
 
-  /* flèches de clic animées */
-  .cursor{position:absolute;width:26px;height:26px;pointer-events:none;
-          filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));z-index:5}
+  /* curseurs posés sur leur bouton (pas de trajet) */
+  .cursor{position:absolute;width:24px;height:24px;pointer-events:none;z-index:6;
+          filter:drop-shadow(0 2px 4px rgba(0,0,0,.6))}
   .cursor svg{width:100%;height:100%}
-  .ripple{position:absolute;border-radius:50%;border:3px solid var(--accent);
-          width:10px;height:10px;opacity:0;z-index:4}
+  .cursor.c1{right:2px;bottom:-16px}          /* sur le bouton "Conserver" */
+  .cursor.c2{left:50%;bottom:-16px;transform:translateX(-50%)}  /* sur "Conserver quand même" */
+  .cursor.c1{animation:press1 7s infinite}
+  .cursor.c2{animation:press2 7s infinite}
 
-  /* Animation en boucle : 2 clics */
-  .cursor.c1{animation:click1 7s infinite}
-  .cursor.c2{animation:click2 7s infinite}
-  .ripple.r1{animation:rip1 7s infinite}
-  .ripple.r2{animation:rip2 7s infinite}
-  .bubble{opacity:0;animation:bubbleShow 7s infinite}
+  .ripple{position:absolute;width:14px;height:14px;border-radius:50%;
+          border:3px solid var(--accent);opacity:0;z-index:5}
+  .ripple.r1{right:8px;bottom:-12px;animation:rip1 7s infinite}
+  .ripple.r2{left:50%;bottom:-12px;margin-left:-7px;animation:rip2 7s infinite}
+
   .dl-card{animation:cardState 7s infinite}
 
-  @keyframes click1{
-    0%,8%{transform:translate(0,0);opacity:0}
-    14%{opacity:1}
-    22%,30%{transform:translate(150px,8px);opacity:1}
-    34%{transform:translate(150px,8px) scale(.85);opacity:1}
-    40%,100%{transform:translate(150px,8px);opacity:0}
+  /* Clic 1 : sur "Conserver" */
+  @keyframes press1{
+    0%,10%{opacity:0}
+    14%,20%{opacity:1;transform:scale(1)}
+    24%{transform:scale(.8)}          /* presse */
+    28%,34%{opacity:1;transform:scale(1)}
+    40%,100%{opacity:0}
   }
   @keyframes rip1{
-    0%,21%{transform:translate(158px,16px) scale(.4);opacity:0}
+    0%,22%{transform:scale(.3);opacity:0}
     26%{opacity:.9}
-    34%{transform:translate(158px,16px) scale(3.2);opacity:0}
+    34%{transform:scale(3.2);opacity:0}
     100%{opacity:0}
   }
+  /* Bulle apparaît après le clic 1 */
   @keyframes bubbleShow{
-    0%,32%{opacity:0;transform:translateY(-6px)}
-    38%,72%{opacity:1;transform:translateY(0)}
+    0%,30%{opacity:0;transform:translateY(-6px)}
+    36%,72%{opacity:1;transform:translateY(0)}
     80%,100%{opacity:0}
   }
-@keyframes click2{
-  0%,40%{transform:translate(0,0);opacity:0}
-  46%{opacity:1}
-  54%,64%{transform:translate(118px,150px);opacity:1}   /* descend sur le bouton de la bulle */
-  68%{transform:translate(118px,150px) scale(.85);opacity:1}
-  74%,100%{transform:translate(118px,150px);opacity:0}
-}
-@keyframes rip2{
-  0%,53%{transform:translate(126px,158px) scale(.4);opacity:0}
-  58%{opacity:.9}
-  68%{transform:translate(126px,158px) scale(3.2);opacity:0}
-  100%{opacity:0}
-}
+  /* Clic 2 : sur "Conserver quand même" */
+  @keyframes press2{
+    0%,44%{opacity:0}
+    48%,56%{opacity:1;transform:translateX(-50%) scale(1)}
+    60%{transform:translateX(-50%) scale(.8)}   /* presse */
+    64%,72%{opacity:1;transform:translateX(-50%) scale(1)}
+    78%,100%{opacity:0}
+  }
+  @keyframes rip2{
+    0%,58%{transform:scale(.3);opacity:0}
+    62%{opacity:.9}
+    70%{transform:scale(3.2);opacity:0}
+    100%{opacity:0}
+  }
   @keyframes cardState{
     0%,30%{box-shadow:none;border-color:var(--border)}
     32%,100%{box-shadow:0 0 0 2px var(--accent);border-color:var(--accent)}
   }
-
+  
   /* ---------- FAQ ---------- */
   details{background:var(--panel);border:1px solid var(--border);border-radius:14px;
           padding:18px 22px;margin:12px 0}
@@ -297,7 +302,7 @@
           <li><b></b> Le fichier est dans ton dossier <i>Téléchargements</i>. Double-clique dessus 🎉</li>
           <li style="color:var(--muted);font-size:.9rem;margin-top:18px">
             ℹ️ Play With Stems est un programme 100 % local : il ne collecte <b>aucune donnée</b> et fonctionne hors-ligne
-            et en mode portable.</li>
+            et en <b>mode portable</>.</li>
         </ol>
 
         <!-- Maquette navigateur animée -->
@@ -315,21 +320,21 @@
               </div>
               <div class="dl-actions">
                 <button class="mini discard">Supprimer</button>
-                <button class="mini keep">Conserver</button>
+                <button class="mini keep">Conserver
+                  <span class="cursor c1"><svg viewBox="0 0 24 24"><path d="M4 2l16 8-7 2-3 7z" fill="#fff" stroke="#222" stroke-width="1.5"/></svg></span>
+                  <span class="ripple r1"></span>
+                </button>
               </div>
             </div>
 
             <div class="bubble">
               <span class="warn">⚠ Fichier potentiellement dangereux</span>
               PlayWithStems.exe n'est pas souvent téléchargé et peut être dangereux.
-              <span class="keep2">Conserver quand même</span>
+              <span class="keep2">Conserver quand même
+                <span class="cursor c2"><svg viewBox="0 0 24 24"><path d="M4 2l16 8-7 2-3 7z" fill="#fff" stroke="#222" stroke-width="1.5"/></svg></span>
+                <span class="ripple r2"></span>
+              </span>
             </div>
-
-            <!-- Curseurs animés -->
-            <div class="cursor c1"><svg viewBox="0 0 24 24"><path d="M4 2l16 8-7 2-3 7z" fill="#fff" stroke="#222" stroke-width="1.5"/></svg></div>
-            <div class="cursor c2"><svg viewBox="0 0 24 24"><path d="M4 2l16 8-7 2-3 7z" fill="#fff" stroke="#222" stroke-width="1.5"/></svg></div>
-            <div class="ripple r1"></div>
-            <div class="ripple r2"></div>
           </div>
         </div>
       </div>

@@ -317,6 +317,31 @@ def install_ytdlp(progress_callback):
     os.makedirs(ytdlp_dir, exist_ok=True)
     download_file(YTDLP_URL, ytdlp_exe, lambda p: progress_callback(("yt-dlp", p)))
 
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+def install_vcredist(progress_callback):
+    """Installe le Visual C++ Redistributable (requis par PyTorch)."""
+    # Détection : si msvcp140.dll est déjà dans System32, inutile de le réinstaller
+    if os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                                   "System32", "msvcp140.dll")):
+        install_log("VC++ Redistributable déjà présent - skip")
+        return
+
+    progress_callback("Installation du Visual C++ Redistributable...")
+    tmp = os.path.join(DEPS_DIR, "vc_redist.x64.exe")
+    download_file(VC_REDIST_URL, tmp)
+    result = subprocess.run(
+        [tmp, "/install", "/quiet", "/norestart"],   # installation 100 % silencieuse
+        capture_output=True, text=True,
+        creationflags=subprocess.CREATE_NO_WINDOW, timeout=600
+    )
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    # 0 = installé, 1638/1641 = déjà installé ou redémarrage requis => OK
+    if result.returncode not in (0, 1638, 1641, 3010):
+        raise RuntimeError(f"Échec VC++ Redistributable (code {result.returncode})")
 
 def full_install(progress_callback, use_cuda=False):
     os.makedirs(DEPS_DIR, exist_ok=True)
@@ -333,6 +358,10 @@ def full_install(progress_callback, use_cuda=False):
     install_log("DEBUT yt-dlp")
     install_ytdlp(progress_callback)
     install_log("OK yt-dlp")
+
+    install_log("DEBUT VC++ Redistributable")
+    install_vcredist(progress_callback)        # ← NOUVEAU (avant PyTorch)
+    install_log("OK VC++ Redistributable")
 
     install_log("DEBUT PyTorch")
     install_torch(progress_callback, use_cuda=use_cuda)
@@ -409,7 +438,9 @@ def update_ytdlp(ytdlp):
 def get_youtube_title(url, ytdlp, log_path):
     try:
         result = subprocess.run([ytdlp, "--print", "title", "--skip-download", url],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW 
+                                )
         title = result.stdout.strip() or "video"
         write_log(log_path, f"[INFO] Titre: {title}")
         return title
@@ -710,8 +741,7 @@ class InstallWindow:
 
         try:
             full_install(callback, use_cuda=use_cuda)
-            self.root.after(0, lambda: self.root.destroy())
-            self.root.after(0, lambda: App())
+            self.root.after(0, self._launch_app)
         except Exception as e:
             install_log(f"ECHEC GLOBALE : {e}")
             self.root.after(0, lambda: self._enable_button())
@@ -722,6 +752,15 @@ class InstallWindow:
                 "Consultez install_log.txt pour le détail.\n"
                 "Si le problème persiste, supprimez le dossier 'deps' et relancez."
             ))
+
+    def _launch_app(self):
+        # On réutilise le même root : pas de recréation Tk fragile
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.root.title("Play With Stems")
+        self.root.geometry("920x560")
+        self.root.minsize(840, 480)
+        App(root=self.root)
 
     def _enable_button(self):
         self._running = False
@@ -734,8 +773,8 @@ class InstallWindow:
 # ═══════════════════════════════════════════════════════════
 
 class App:
-    def __init__(self):
-        self.root = TkinterDnD.Tk()
+    def __init__(self, root=None):
+        self.root = root if root is not None else TkinterDnD.Tk()
         self.root.title("Play With Stems")
         self.root.geometry("920x560")
         self.root.minsize(840, 480)
@@ -898,7 +937,7 @@ class App:
 if __name__ == "__main__":
     cfg = load_config()
     if not cfg.get("installed"):
-        root = tk.Tk()
+        root = TkinterDnD.Tk()
         InstallWindow(root)
         root.mainloop()
     else:

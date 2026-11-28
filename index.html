@@ -107,7 +107,7 @@
   .dot.r{background:#ff5f57}.dot.y{background:#febc2e}.dot.g{background:#28c840}
   .b-url{flex:1;background:#15161c;border:1px solid var(--border);border-radius:8px;
          padding:6px 12px;color:var(--muted);margin-left:8px;white-space:nowrap;overflow:hidden}
-  .b-body{padding:18px;position:relative;min-height:150px}
+  .b-body{padding:18px;position:relative;min-height:250px;overflow:visible}
   .dl-card{display:flex;align-items:center;gap:12px;background:var(--panel2);
            border:1px solid var(--border);border-radius:12px;padding:12px 14px}
   .dl-ic{width:34px;height:34px;border-radius:8px;background:var(--accent);display:grid;place-items:center;color:#fff;font-weight:900}
@@ -119,12 +119,12 @@
   .mini.discard{background:transparent;color:var(--muted);border:1px solid var(--border)}
 
   /* bulle "Conserver quand même" */
-  .bubble{position:absolute;right:14px;top:62px;background:#fff;color:#222;
-          border-radius:12px;padding:12px;width:210px;box-shadow:0 12px 30px rgba(0,0,0,.5);font-size:.78rem}
-  .bubble::after{content:"";position:absolute;top:-8px;right:34px;border:8px solid transparent;border-bottom-color:#fff;border-top:0}
-  .bubble .warn{color:#c0392b;font-weight:700;display:block;margin-bottom:6px}
-  .bubble .keep2{display:block;width:100%;text-align:center;background:#2d2f3d;color:#fff;
-                 border-radius:8px;padding:8px;margin-top:8px;font-weight:700}
+.bubble{position:absolute;right:14px;top:56px;background:#fff;color:#222;
+        border-radius:12px;padding:12px;width:215px;box-shadow:0 12px 30px rgba(0,0,0,.5);font-size:.78rem}
+.bubble::after{content:"";position:absolute;top:-8px;right:34px;border:8px solid transparent;border-bottom-color:#fff;border-top:0}
+.bubble .warn{color:#c0392b;font-weight:700;display:block;margin-bottom:6px}
+.bubble .keep2{display:block;width:100%;text-align:center;background:#2d2f3d;color:#fff;
+               border-radius:8px;padding:8px;margin-top:8px;font-weight:700}
 
   /* flèches de clic animées */
   .cursor{position:absolute;width:26px;height:26px;pointer-events:none;
@@ -159,19 +159,19 @@
     38%,72%{opacity:1;transform:translateY(0)}
     80%,100%{opacity:0}
   }
-  @keyframes click2{
-    0%,40%{transform:translate(0,0);opacity:0}
-    46%{opacity:1}
-    54%,64%{transform:translate(120px,96px);opacity:1}
-    68%{transform:translate(120px,96px) scale(.85);opacity:1}
-    74%,100%{transform:translate(120px,96px);opacity:0}
-  }
-  @keyframes rip2{
-    0%,53%{transform:translate(128px,104px) scale(.4);opacity:0}
-    58%{opacity:.9}
-    68%{transform:translate(128px,104px) scale(3.2);opacity:0}
-    100%{opacity:0}
-  }
+@keyframes click2{
+  0%,40%{transform:translate(0,0);opacity:0}
+  46%{opacity:1}
+  54%,64%{transform:translate(118px,150px);opacity:1}   /* descend sur le bouton de la bulle */
+  68%{transform:translate(118px,150px) scale(.85);opacity:1}
+  74%,100%{transform:translate(118px,150px);opacity:0}
+}
+@keyframes rip2{
+  0%,53%{transform:translate(126px,158px) scale(.4);opacity:0}
+  58%{opacity:.9}
+  68%{transform:translate(126px,158px) scale(3.2);opacity:0}
+  100%{opacity:0}
+}
   @keyframes cardState{
     0%,30%{box-shadow:none;border-color:var(--border)}
     32%,100%{box-shadow:0 0 0 2px var(--accent);border-color:var(--accent)}
@@ -297,7 +297,7 @@
           <li><b></b> Le fichier est dans ton dossier <i>Téléchargements</i>. Double-clique dessus 🎉</li>
           <li style="color:var(--muted);font-size:.9rem;margin-top:18px">
             ℹ️ Play With Stems est un programme 100 % local : il ne collecte <b>aucune donnée</b> et fonctionne hors-ligne
-            une fois les composants installés.</li>
+            et en mode portable.</li>
         </ol>
 
         <!-- Maquette navigateur animée -->

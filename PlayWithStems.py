@@ -81,9 +81,15 @@ def save_config(cfg):
         json.dump(cfg, f)
 
 
+def resource_path(relative):
+    """Chemin réel d'un fichier, qu'on soit en .py ou en .exe PyInstaller."""
+    base = getattr(sys, "_MEIPASS", APP_DIR)   # _MEIPASS = dossier temporaire de l'EXE
+    return os.path.join(base, relative)
+
+
 def set_window_icon(window):
-    """Remplace la plume Tk par app.ico (à côté de l'EXE), sinon retire la plume."""
-    ico = os.path.join(APP_DIR, "app.ico")
+    """Applique app.ico (embarqué dans l'EXE) ; retire la plume si absent."""
+    ico = resource_path("app.ico")
     try:
         if os.path.exists(ico):
             window.iconbitmap(ico)
@@ -348,6 +354,7 @@ def full_install(progress_callback, use_cuda=False):
 def get_paths():
     return {
         "ffmpeg": os.path.join(DEPS_DIR, "ffmpeg", "bin", "ffmpeg.exe"),
+        "ffmpeg_dir": os.path.join(DEPS_DIR, "ffmpeg", "bin"),
         "yt-dlp": os.path.join(DEPS_DIR, "yt-dlp", "yt-dlp.exe"),
         "python_demucs": get_python_exe(),
     }
@@ -377,8 +384,11 @@ def write_log(log_path, content):
 def run(cmd, log_path):
     write_log(log_path, f"[CMD] {' '.join(cmd)}")
     try:
-        result = subprocess.run(cmd, check=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        result = subprocess.run(
+            cmd, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW   # ← supprime la fenêtre noire
+        )
         if result.stdout:
             write_log(log_path, "[STDOUT] " + result.stdout[-3000:])
         if result.stderr:
@@ -387,6 +397,14 @@ def run(cmd, log_path):
         write_log(log_path, f"[ERROR] {e.stderr}")
         raise
 
+def update_ytdlp(ytdlp):
+    """Met à jour yt-dlp en silence (best-effort). N'interrompt jamais le traitement."""
+    try:
+        subprocess.run([ytdlp, "--update"],
+                       capture_output=True, text=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+    except Exception:
+        pass
 
 def get_youtube_title(url, ytdlp, log_path):
     try:
@@ -487,9 +505,12 @@ def process(input_path, semitones, export_dir, separate,
     try:
         paths = get_paths()
         ffmpeg = paths["ffmpeg"]
+        ffmpeg_dir = paths["ffmpeg_dir"]
         ytdlp = paths["yt-dlp"]
         py_demucs = paths["python_demucs"]
-
+        
+        update_ytdlp(ytdlp)
+        
         write_log(log_path, "=== START PROCESS ===")
         is_youtube = input_path.startswith("http")
 
@@ -498,7 +519,7 @@ def process(input_path, semitones, export_dir, separate,
             clean_title = normalize_filename(title, rename_underscores)
             temp_video = os.path.join(tempfile.gettempdir(), clean_title + ".mp4")
             run([ytdlp, "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
-                 "--audio-quality", "0", "-o", temp_video + ".%(ext)s",
+                 "--audio-quality", "0", "--ffmpeg-location", ffmpeg_dir, "-o", temp_video + ".%(ext)s",
                  "--no-mtime", "--restrict-filenames", "--no-overwrites",
                  input_path], log_path)
             downloaded = temp_video + ".mp3"

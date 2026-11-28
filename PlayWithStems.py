@@ -1,5 +1,6 @@
 import os
 import sys
+import re
 import subprocess
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
@@ -31,7 +32,8 @@ YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.ex
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu121"
 
-DEMUCS_MODEL = "mdx_extra_q"
+# Modèle Demucs : htdemucs = haute qualité, NON quantized (aucune compilation, pas de diffq)
+DEMUCS_MODEL = "htdemucs"
 
 # ── Palette de couleurs ──
 C_BG = "#1e1f26"
@@ -47,7 +49,7 @@ C_ENTRY = "#1a1b22"
 
 
 # ═══════════════════════════════════════════════════════════
-#  LOG D'INSTALLATION (horodaté, comme Install_PC)
+#  LOG D'INSTALLATION (horodaté)
 # ═══════════════════════════════════════════════════════════
 
 def install_log(msg):
@@ -61,7 +63,7 @@ def install_log(msg):
 
 
 # ═══════════════════════════════════════════════════════════
-#  CONFIG / SAUVEGARDE
+#  CONFIG / SAUVEGARDE / ICÔNE
 # ═══════════════════════════════════════════════════════════
 
 def load_config():
@@ -80,13 +82,23 @@ def save_config(cfg):
 
 
 def set_window_icon(window):
-    """Remplace la plume Tk par notre icône (ou la retire si absente)."""
+    """Remplace la plume Tk par app.ico (à côté de l'EXE), sinon retire la plume."""
     ico = os.path.join(APP_DIR, "app.ico")
     try:
         if os.path.exists(ico):
             window.iconbitmap(ico)
         else:
-            window.iconbitmap(default="")
+            empty = os.path.join(tempfile.gettempdir(), "_empty_pws.ico")
+            if not os.path.exists(empty):
+                data = (b'\x00\x00\x01\x00\x01\x00\x01\x01\x00\x00\x01\x00\x20\x00'
+                        b'\x30\x00\x00\x00\x16\x00\x00\x00'
+                        b'(\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00'
+                        b'\x01\x00\x20\x00\x00\x00\x00\x00\x04\x00\x00\x00'
+                        b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+                        b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00')
+                with open(empty, "wb") as f:
+                    f.write(data)
+            window.iconbitmap(default=empty)
     except Exception:
         pass
 
@@ -126,49 +138,49 @@ def has_enough_vram(min_mb=4096):
 #  BOOTSTRAP : installation complète
 # ═══════════════════════════════════════════════════════════
 
+def _iter_curl_progress(stream):
+    """Extrait les pourcentages du flux stderr de curl (ex: '###  42.3%')."""
+    buf = ""
+    while True:
+        ch = stream.read(1)
+        if not ch:
+            break
+        if ch in ("\r", "\n"):
+            m = re.search(r"(\d+(?:\.\d+)?)%", buf)
+            if m:
+                yield int(float(m.group(1)))
+            buf = ""
+        else:
+            buf += ch
+
+
 def download_file(url, dest, progress_callback=None):
-    """Téléchargement via BITS (progression réelle, certificats Windows natifs)."""
+    """Téléchargement via curl.exe (rapide, progression réelle sur stderr)."""
     if progress_callback:
         progress_callback(0)
 
-    ps = (
-        "$ErrorActionPreference='Stop'; "
-        "Import-Module BitsTransfer -ErrorAction SilentlyContinue; "
-        f"$j = Start-BitsTransfer -Source '{url}' -Destination '{dest}' -Asynchronous; "
-        "$last=-1; "
-        "while ($j.JobState -in 'Transferring','Connecting','Queued','TransientError') { "
-        "  if ($j.BytesTotal -gt 0) { "
-        "    $$p = [int](100 * $$j.BytesTransferred / $j.BytesTotal); "
-        "    if ($$p -ne $$last) { Write-Output $$p; $$last = $p } };"
-        "  Start-Sleep -Milliseconds 400 };"
-        "if ($$j.JobState -eq 'Transferred') { Complete-BitsTransfer -BitsJob $$j } "
-        "else { Remove-BitsTransfer -BitsJob $$j; throw ('BITS: ' + $$j.JobState) }"
+    proc = subprocess.Popen(
+        ["curl.exe", "-L", "-o", dest, "--ssl-no-revoke", "--fail", url],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW, text=True
     )
+    last = -1
+    for pct in _iter_curl_progress(proc.stderr):
+        if pct != last and progress_callback:
+            progress_callback(pct)
+            last = pct
+    proc.wait()
 
-    result = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-        capture_output=True, text=True,
-        creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800
-    )
-
-    # Lecture des pourcentages renvoyés par BITS (une valeur par ligne)
-    if progress_callback and result.stdout:
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if line.isdigit():
-                progress_callback(int(line))
-
-    ok = result.returncode == 0 and os.path.exists(dest) and os.path.getsize(dest) > 0
-
+    ok = proc.returncode == 0 and os.path.exists(dest) and os.path.getsize(dest) > 0
     if not ok:
-        # Repli si BITS indisponible
+        # Repli si curl indisponible
         ps2 = ("[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
                f"Invoke-WebRequest -Uri '{url}' -OutFile '{dest}' -UseBasicParsing")
         r2 = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps2],
                             capture_output=True, text=True,
                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
         if r2.returncode != 0 or not os.path.exists(dest) or os.path.getsize(dest) == 0:
-            raise RuntimeError(f"Échec téléchargement {url}\n{result.stderr[:400]}")
+            raise RuntimeError(f"Échec téléchargement {url} (curl code {proc.returncode})")
 
     if progress_callback:
         progress_callback(100)
@@ -193,7 +205,7 @@ def setup_python_embed(progress_callback):
     if os.path.exists(py_exe):
         return
 
-    progress_callback("Téléchargement de Python embeddable...")
+    progress_callback(("Python", 0))
     tmp_zip = os.path.join(DEPS_DIR, "python_embed.zip")
     download_file(PYTHON_EMBED_URL, tmp_zip, lambda p: progress_callback(("Python", p)))
     os.makedirs(py_dir, exist_ok=True)
@@ -226,7 +238,7 @@ def setup_python_embed(progress_callback):
 def install_torch(progress_callback, use_cuda=False):
     py = get_python_exe()
     index = TORCH_CUDA_INDEX if use_cuda else TORCH_CPU_INDEX
-    progress_callback("Installation de PyTorch (long)...")
+    progress_callback("Installation de PyTorch (long, 2 à 5 min)...")
     cmd = [py, "-m", "pip", "install", "--no-cache-dir",
            "--trusted-host", "pypi.org",
            "--trusted-host", "files.pythonhosted.org",
@@ -242,34 +254,33 @@ def install_torch(progress_callback, use_cuda=False):
 
 
 def install_demucs(progress_callback):
+    """Installe demucs (htdemucs, non quantized) : aucune compilation requise."""
     py = get_python_exe()
     progress_callback("Installation de Demucs...")
 
-    # Tentative 1 : uniquement des binaires précompilés (aucune compilation)
     cmd = [py, "-m", "pip", "install", "--no-cache-dir",
            "--only-binary=:all:",
            "--trusted-host", "pypi.org",
            "--trusted-host", "files.pythonhosted.org",
-           "demucs[quantized]", "soundfile"]
+           "demucs", "soundfile"]
     result = subprocess.run(cmd, capture_output=True, text=True,
                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
     if result.returncode == 0:
         return
 
-    # Tentative 2 : autoriser la compilation si un paquet n'existe qu'en source
+    # Repli : autoriser la compilation pour les rares paquets source-only restants
     install_log("Repli Demucs : --only-binary a échoué, tentative --prefer-binary")
     cmd2 = [py, "-m", "pip", "install", "--no-cache-dir",
             "--prefer-binary",
             "--trusted-host", "pypi.org",
             "--trusted-host", "files.pythonhosted.org",
-            "demucs[quantized]", "soundfile"]
+            "demucs", "soundfile"]
     r2 = subprocess.run(cmd2, capture_output=True, text=True,
                         creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
     if r2.returncode != 0:
         install_log("ECHEC Demucs : " + (r2.stderr[:1200] if r2.stderr else "inconnu"))
         raise RuntimeError(
-            "Échec Demucs. Ce PC semble nécessiter les Visual C++ Build Tools.\n\n"
-            + (r2.stderr[:1200] if r2.stderr else result.stderr[:1200]))
+            "Échec Demucs.\n\n" + (r2.stderr[:1200] if r2.stderr else result.stderr[:1200]))
 
 
 def install_ffmpeg(progress_callback):
@@ -277,7 +288,7 @@ def install_ffmpeg(progress_callback):
     ffmpeg_exe = os.path.join(ffmpeg_dir, "bin", "ffmpeg.exe")
     if os.path.exists(ffmpeg_exe):
         return
-    progress_callback("Téléchargement de FFmpeg...")
+    progress_callback(("FFmpeg", 0))
     tmp = os.path.join(DEPS_DIR, "ffmpeg.zip")
     download_file(FFMPEG_URL, tmp, lambda p: progress_callback(("FFmpeg", p)))
     extract_zip(tmp, ffmpeg_dir)
@@ -296,7 +307,7 @@ def install_ytdlp(progress_callback):
     ytdlp_exe = os.path.join(ytdlp_dir, "yt-dlp.exe")
     if os.path.exists(ytdlp_exe):
         return
-    progress_callback("Téléchargement de yt-dlp...")
+    progress_callback(("yt-dlp", 0))
     os.makedirs(ytdlp_dir, exist_ok=True)
     download_file(YTDLP_URL, ytdlp_exe, lambda p: progress_callback(("yt-dlp", p)))
 
@@ -306,27 +317,22 @@ def full_install(progress_callback, use_cuda=False):
     install_log(f"=== Début install. GPU={use_cuda} ===")
 
     install_log("DEBUT Python embeddable")
-    progress_callback("Téléchargement de Python embeddable...")
     setup_python_embed(progress_callback)
     install_log("OK Python embeddable")
 
     install_log("DEBUT FFmpeg")
-    progress_callback("Téléchargement de FFmpeg...")
     install_ffmpeg(progress_callback)
     install_log("OK FFmpeg")
 
     install_log("DEBUT yt-dlp")
-    progress_callback("Téléchargement de yt-dlp...")
     install_ytdlp(progress_callback)
     install_log("OK yt-dlp")
 
     install_log("DEBUT PyTorch")
-    progress_callback("Installation de PyTorch (long)...")
     install_torch(progress_callback, use_cuda=use_cuda)
     install_log("OK PyTorch")
 
     install_log("DEBUT Demucs")
-    progress_callback("Installation de Demucs...")
     install_demucs(progress_callback)
     install_log("OK Demucs")
 
@@ -584,40 +590,28 @@ def apply_theme():
 
     style.configure(".", background=C_BG, foreground=C_TEXT, fieldbackground=C_ENTRY,
                     bordercolor=C_BORDER, font=("Segoe UI", 9))
-
     style.configure("TFrame", background=C_BG)
     style.configure("Panel.TFrame", background=C_PANEL)
     style.configure("TLabel", background=C_BG, foreground=C_TEXT, font=("Segoe UI", 9))
     style.configure("Muted.TLabel", background=C_BG, foreground=C_MUTED, font=("Segoe UI", 8))
-
     style.configure("TLabelframe", background=C_PANEL, foreground=C_TEXT,
                     bordercolor=C_BORDER, relief="flat", borderwidth=1)
     style.configure("TLabelframe.Label", background=C_PANEL, foreground=C_ACCENT,
                     font=("Segoe UI", 9, "bold"))
-
-    style.configure("TCheckbutton", background=C_PANEL, foreground=C_TEXT,
-                    font=("Segoe UI", 9))
-    style.map("TCheckbutton", background=[("active", C_PANEL)],
-              foreground=[("selected", C_ACCENT)])
-
-    style.configure("TSpinbox", background=C_ENTRY, foreground=C_TEXT,
-                    fieldbackground=C_ENTRY, bordercolor=C_BORDER, arrowcolor=C_TEXT,
-                    insertbackground=C_TEXT)
-
+    style.configure("TCheckbutton", background=C_PANEL, foreground=C_TEXT, font=("Segoe UI", 9))
+    style.map("TCheckbutton", background=[("active", C_PANEL)], foreground=[("selected", C_ACCENT)])
+    style.configure("TSpinbox", background=C_ENTRY, foreground=C_TEXT, fieldbackground=C_ENTRY,
+                    bordercolor=C_BORDER, arrowcolor=C_TEXT, insertbackground=C_TEXT)
     style.configure("Accent.TButton", background=C_ACCENT, foreground="#ffffff",
                     bordercolor=C_ACCENT, focusthickness=0, font=("Segoe UI", 10, "bold"),
                     padding=(14, 9))
     style.map("Accent.TButton", background=[("active", C_ACCENT_HOVER), ("disabled", C_BORDER)],
               foreground=[("disabled", C_MUTED)])
-
-    style.configure("TButton", background=C_PANEL2, foreground=C_TEXT,
-                    bordercolor=C_BORDER, focusthickness=0, font=("Segoe UI", 9),
-                    padding=(10, 5))
+    style.configure("TButton", background=C_PANEL2, foreground=C_TEXT, bordercolor=C_BORDER,
+                    focusthickness=0, font=("Segoe UI", 9), padding=(10, 5))
     style.map("TButton", background=[("active", C_ACCENT)], foreground=[("active", "#ffffff")])
-
     style.configure("TEntry", fieldbackground=C_ENTRY, foreground=C_TEXT,
                     insertbackground=C_TEXT, bordercolor=C_BORDER)
-
     style.configure("Horizontal.TProgressbar", background=C_ACCENT, troughcolor=C_PANEL2,
                     bordercolor=C_BORDER, lightcolor=C_ACCENT, darkcolor=C_ACCENT)
 
@@ -629,6 +623,7 @@ def apply_theme():
 class InstallWindow:
     def __init__(self, root):
         self.root = root
+        self._running = False
         root.title("Première configuration de PlayWithStems")
         root.geometry("520x320")
         root.resizable(False, False)
@@ -668,18 +663,29 @@ class InstallWindow:
         self.btn.pack(pady=14)
 
     def start_install(self):
+        if self._running:
+            return
+        self._running = True
         self.btn.configure(state="disabled", text="⏳  Installation en cours...")
         use_cuda = self.cuda_var.get()
         threading.Thread(target=self._install, args=(use_cuda,), daemon=True).start()
+
+    def _animate(self):
+        if self.progress.cget("mode") == "indeterminate":
+            self.progress.step(2)
+            self.root.after(80, self._animate)
 
     def _install(self, use_cuda):
         def callback(msg):
             if isinstance(msg, tuple):
                 label, pct = msg
+                self.root.after(0, lambda: self.progress.configure(mode="determinate"))
                 self.root.after(0, lambda: self.status_var.set(f"{label} : {pct}%"))
                 self.root.after(0, lambda: self.progress.configure(value=pct))
             else:
                 self.root.after(0, lambda: self.status_var.set(str(msg)))
+                self.root.after(0, lambda: self.progress.configure(mode="indeterminate"))
+                self.root.after(0, self._animate)
 
         try:
             full_install(callback, use_cuda=use_cuda)
@@ -687,8 +693,7 @@ class InstallWindow:
             self.root.after(0, lambda: App())
         except Exception as e:
             install_log(f"ECHEC GLOBALE : {e}")
-            self.root.after(0, lambda: self.btn.configure(
-                state="normal", text="🚀  Installer PlayWithStems"))
+            self.root.after(0, lambda: self._enable_button())
             self.root.after(0, lambda: messagebox.showerror(
                 "Erreur d'installation",
                 f"Impossible d'installer les composants :\n\n{e}\n\n"
@@ -696,6 +701,11 @@ class InstallWindow:
                 "Consultez install_log.txt pour le détail.\n"
                 "Si le problème persiste, supprimez le dossier 'deps' et relancez."
             ))
+
+    def _enable_button(self):
+        self._running = False
+        self.progress.configure(mode="determinate", value=0)
+        self.btn.configure(state="normal", text="🚀  Installer PlayWithStems")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -712,7 +722,6 @@ class App:
         apply_theme()
         set_window_icon(self.root)
 
-        # Barre de titre
         header = tk.Frame(self.root, bg=C_PANEL, height=46)
         header.pack(fill="x", side="top")
         header.pack_propagate(False)
@@ -815,7 +824,7 @@ class App:
             self.export_var.set(folder)
 
     def open_export(self):
-        folder = self.export_var.get()
+        folder = self.export_var.get
         if folder and os.path.isdir(folder):
             os.startfile(folder)
 

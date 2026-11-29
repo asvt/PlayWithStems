@@ -113,30 +113,90 @@ def set_window_icon(window):
 #  DÉTECTION GPU
 # ═══════════════════════════════════════════════════════════
 
-def has_nvidia_gpu():
+def _find_nvidia_smi():
+    """Retourne le chemin de nvidia-smi.exe, ou None."""
+    import glob
+    # 1) Dans le PATH
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    # 2) Emplacements connus
+    candidates = [
+        os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     "NVIDIA Corporation", "Nsight System", "nvidia-smi.exe"),
+    ]
+    candidates += glob.glob(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                                         "NVIDIA Corporation", "*", "nvidia-smi.exe"))
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def _gpu_via_wmi():
+    """Détecte un GPU NVIDIA via WMI (PowerShell). Retourne (nom, vram_mb) ou (None, 0)."""
+    ps = ("$c = Get-CimInstance Win32_VideoController | "
+          "Where-Object { $_.Name -match 'NVIDIA|GeForce|RTX|Quadro|Tesla|TITAN' } | "
+          "Select-Object -First 1; "
+          "if ($c) { Write-Output ($c.Name + '|' + [math]::Round($c.AdapterRAM/1MB)) }")
     try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return True, result.stdout.strip().split("\n")[0]
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, text=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
+        out = r.stdout.strip()
+        if "|" in out:
+            name, ram = out.split("|", 1)
+            try:
+                vram = int(float(ram))
+            except ValueError:
+                vram = 0
+            return name.strip(), vram
+    except Exception:
         pass
+    return None, 0
+
+
+def has_nvidia_gpu():
+    smi = _find_nvidia_smi()
+    if smi:
+        try:
+            result = subprocess.run(
+                [smi, "--query-gpu=name", "--format=csv,noheader"],
+                capture_output=True, text=True, timeout=8,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return True, result.stdout.strip().split("\n")[0]
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+    # Repli WMI (fonctionne même sans nvidia-smi / sans console)
+    name, _ = _gpu_via_wmi()
+    if name:
+        return True, name
     return False, None
 
 
 def has_enough_vram(min_mb=4096):
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode == 0:
-            vram_mb = int(result.stdout.strip().split("\n")[0])
-            return vram_mb >= min_mb, vram_mb
-    except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
-        pass
+    smi = _find_nvidia_smi()
+    if smi:
+        try:
+            result = subprocess.run(
+                [smi, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=8,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            if result.returncode == 0:
+                vram_mb = int(result.stdout.strip().split("\n")[0])
+                return vram_mb >= min_mb, vram_mb
+        except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
+            pass
+    # Repli WMI
+    _, vram = _gpu_via_wmi()
+    if vram > 0:
+        return vram >= min_mb, vram
     return False, 0
 
 

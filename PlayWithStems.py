@@ -581,7 +581,7 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log, o
     for name, (stems, enabled) in tracks.items():
         stems = [s for s in stems if s and os.path.exists(s)]
         if enabled and len(stems) >= 2:
-            suffix = f"_{semitones:+d}" if semitones else ""
+            suffix = f"_{semitones:+d}" if semitones else ""   # ← "" quand semitones == 0
             out = os.path.join(backings_dir, f"{base}_{name}{suffix}.mp3")
             mix_tracks(stems, out, ffmpeg, log)
 

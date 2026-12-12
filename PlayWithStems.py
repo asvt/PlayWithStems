@@ -1146,7 +1146,7 @@ class App:
             ttk.Label(box, text="UVR6 non détecté — Demucs (htdemucs, 4 stems) utilisé.",
                       style="Muted.TLabel").pack(anchor="w", padx=10, pady=4)
             
-self.use_uvr6_var.trace_add("write", lambda *a: self._rebuild_presets())
+        self.use_uvr6_var.trace_add("write", lambda *a: self._rebuild_presets())
 
         # ── Backing Tracks : presets + curseurs de volume + intro ──
         box = ttk.LabelFrame(right, text="🥁  Backing Tracks (volume par piste · paliers 0/25/50/100%)")

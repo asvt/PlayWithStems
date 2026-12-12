@@ -37,8 +37,8 @@ TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu121"
 DEMUCS_MODEL = "htdemucs"
 
 # Paliers de volume disponibles (0%, 25%, 50%, 100% du volume initial)
-VOLUME_LEVELS = [0.0, 0.25, 0.50, 1.00]
-VOLUME_LABELS = ["0%", "25%", "50%", "100%"]
+VOLUME_LEVELS = [0.0, 0.25, 0.50, 0.75, 1.00]
+VOLUME_LABELS = ["0%", "25%", "50%", "75%", "100%"]
 
 # Options de durée d'intro (None = piste complète)
 INTRO_OPTIONS = [None, 15, 30]
@@ -72,36 +72,23 @@ def find_uvr6_models(uvr6_path):
     if not uvr6_path:
         return []
     models = []
-    model_dirs = [
-        os.path.join(uvr6_path, "UVR_lib", "data"),
-        os.path.join(uvr6_path, "UVR_v6", "data"),
-        os.path.join(uvr6_path, "models"),
-        os.path.join(uvr6_path, "UVR_lib", "models"),
-    ]
-    for d in model_dirs:
-        if os.path.isdir(d):
-            for f in os.listdir(d):
-                if f.endswith((".pth", ".onnx", ".pt")):
-                    models.append(os.path.join(d, f))
+    # On parcourt tout l'arbre UVR6 à la recherche de fichiers modèle
+    for root, dirs, files in os.walk(uvr6_path):
+        # On évite de descendre dans des dossiers trop lourds
+        dirs[:] = [d for d in dirs if d.lower() not in ("cache", "logs", "__pycache__")]
+        for f in files:
+            if f.endswith((".pth", ".onnx", ".pt")) and "rembg" not in f.lower():
+                models.append(os.path.join(root, f))
     return models
-
 
 def find_uvr6_python(uvr6_path):
     if not uvr6_path:
         return None
-    candidates = [
-        os.path.join(uvr6_path, "python", "python.exe"),
-        os.path.join(uvr6_path, "Python", "python.exe"),
-        os.path.join(uvr6_path, "python3", "python.exe"),
-    ]
-    try:
-        for sub in os.listdir(uvr6_path):
-            candidates.append(os.path.join(uvr6_path, sub, "python.exe"))
-    except OSError:
-        pass
-    for c in candidates:
-        if os.path.exists(c):
-            return c
+    # Recherche récursive bornée du python.exe d'UVR6
+    for root, dirs, files in os.walk(uvr6_path):
+        dirs[:] = [d for d in dirs if d.lower() not in ("cache", "logs")]
+        if "python.exe" in files:
+            return os.path.join(root, "python.exe")
     return None
 
 
@@ -649,12 +636,19 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
     os.makedirs(backings_dir, exist_ok=True)
 
     presets = build_base_presets(stems_found)
-
     if custom_presets:
         for pname, pconfig in custom_presets.items():
             if pconfig.get("enabled", False):
                 exclude = pconfig.get("exclude", [])
                 presets[pname] = [s for s in stems_found if s not in exclude]
+
+    # Pour retrouver les stems exclus (candidats au fade), on recalcule l'exclusion
+    def excluded_stems_for(name):
+        if name in BASE_PRESETS:
+            return [s for s in BASE_PRESETS[name] if s in stems_found]
+        if custom_presets and name in custom_presets:
+            return [s for s in custom_presets[name].get("exclude", []) if s in stems_found]
+        return []
 
     for name, stem_names in presets.items():
         opt = backing_options.get(name, {})
@@ -670,11 +664,22 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
 
         intro_sec = opt.get("intro", None)
         suffix = f"_{semitones:+d}" if semitones else ""
+
         if intro_sec is not None:
+            # Ajouter la/les piste(s) exclue(s) en mode "intro" (fade en paliers)
+            all_paths = list(stem_paths)
+            all_vols = list(volumes)
+            for ex in excluded_stems_for(name):
+                all_paths.append(stems_found[ex])
+                all_vols.append(1.0)  # volume de base 100%, le fade le réduira
             temp_mix = os.path.join(backings_dir, f"_temp_{base}_{name}.mp3")
-            mix_tracks_with_volumes(stem_paths, volumes, temp_mix, ffmpeg, log)
+            mix_tracks_with_volumes(all_paths, all_vols, temp_mix, ffmpeg, log)
             out = os.path.join(backings_dir, f"{base}_{name}_intro{intro_sec}s{suffix}.mp3")
-            apply_step_fade(temp_mix, out, intro_sec, ffmpeg, log)
+            # Le fade s'applique au mix complet : les pistes incluses restent à volume
+            # constant (elles ne sont PAS affectées) — voir note ci-dessous.
+            apply_step_fade_to_intro(temp_mix, all_paths, all_vols, intro_sec,
+                                     stems_dir, stem_names, volumes_dict,
+                                     out, ffmpeg, log)
             try:
                 os.remove(temp_mix)
             except OSError:
@@ -683,6 +688,24 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
             out = os.path.join(backings_dir, f"{base}_{name}{suffix}.mp3")
             mix_tracks_with_volumes(stem_paths, volumes, out, ffmpeg, log)
 
+def apply_step_fade_to_intro(temp_mix, all_paths, all_vols, intro_sec, stems_dir,
+                             stem_names, volumes_dict, out, ffmpeg, log):
+    """Version fiable : on pré-fade la piste exclue dans un fichier temporaire,
+    puis on mixe tout (pistes incluses + piste exclue déjà faded)."""
+    included = {find_stem(stems_dir, s) for s in stem_names}
+    faded_paths, faded_vols = [], []
+    for path, vol in zip(all_paths, all_vols):
+        if path in included:
+            faded_paths.append(path); faded_vols.append(vol)
+        else:
+            tmp = path + ".intro.mp3"
+            apply_step_fade(path, tmp, intro_sec, ffmpeg, log)  # fade sur CETTE piste seule
+            faded_paths.append(tmp); faded_vols.append(vol)
+    mix_tracks_with_volumes(faded_paths, faded_vols, out, ffmpeg, log)
+    for p in faded_paths:
+        if p.endswith(".intro.mp3"):
+            try: os.remove(p)
+            except OSError: pass
 
 # ═══════════════════════════════════════════════════════════
 #  PIPELINE PRINCIPAL
@@ -886,6 +909,9 @@ class VolumeSlider(ttk.Frame):
 
 
 class IntroSelector(ttk.Frame):
+    def disable(self):
+        self.scale.configure(state="disabled")
+        self.lbl_val.configure(text="—", fg=C_MUTED)
     """Choix de la durée d'intro : Complet / 15 s / 30 s (fade en paliers ensuite)."""
     def __init__(self, parent, default=None):
         super().__init__(parent, style="Panel.TFrame")
@@ -1099,6 +1125,12 @@ class App:
         self.uvr6_models = find_uvr6_models(self.uvr6_path) if self.uvr6_path else []
         self.uvr_python = find_uvr6_python(self.uvr6_path) if self.uvr6_path else None
         self.use_uvr6_var = tk.BooleanVar(value=False)
+        # ── DIAGNOSTIC TEMPORAIRE UVR6 (à supprimer ensuite) ──
+        messagebox.showinfo("Diagnostic UVR6",
+                            f"Chemin UVR6 : {self.uvr6_path}\n"
+                            f"Nb modèles : {len(self.uvr6_models)}\n"
+                            f"Python UVR6 : {self.uvr_python}")
+        # -------------------------------------------------------
         if self.uvr6_path and self.uvr6_models and self.uvr_python:
             ttk.Checkbutton(box, text=f"Utiliser les modèles UVR6 ({len(self.uvr6_models)} détectés)",
                             variable=self.use_uvr6_var).pack(anchor="w", padx=10, pady=2)
@@ -1113,6 +1145,8 @@ class App:
         else:
             ttk.Label(box, text="UVR6 non détecté — Demucs (htdemucs, 4 stems) utilisé.",
                       style="Muted.TLabel").pack(anchor="w", padx=10, pady=4)
+            
+self.use_uvr6_var.trace_add("write", lambda *a: self._rebuild_presets())
 
         # ── Backing Tracks : presets + curseurs de volume + intro ──
         box = ttk.LabelFrame(right, text="🥁  Backing Tracks (volume par piste · paliers 0/25/50/100%)")
@@ -1143,10 +1177,18 @@ class App:
         # Stems inclus = tous ceux qui ne sont pas exclus
         included = [s for s in ALL_STEMS if s not in exclude]
         sliders = {}
+        available = self._available_stems()
+        sliders = {}
         for stem in included:
             sl = VolumeSlider(frame, STEM_LABELS[stem], default_idx=3)
             sl.pack(fill="x", padx=8)
+            if stem not in available:
+                sl.disable()
             sliders[stem] = sl
+        if "guitar" not in available and "other" in included:
+            tk.Label(frame, text="Mode Demucs : la guitare est incluse dans « Autres ».",
+                     bg=C_PANEL, fg=C_WARN, font=("Segoe UI", 8), wraplength=260,
+                     justify="left").pack(anchor="w", padx=8)
         intro = IntroSelector(frame, default=None)
         intro.pack(anchor="w", padx=8, pady=2)
 
@@ -1154,8 +1196,8 @@ class App:
         exclude_vars = {}
         if not exclude:  # custom
             sub = ttk.Frame(frame, style="Panel.TFrame"); sub.pack(fill="x", padx=8, pady=1)
-            ttk.Label(sub, text="Exclure :", bg=C_PANEL, fg=C_MUTED,
-                      font=("Segoe UI", 8)).pack(side="left")
+            tk.Label(sub, text="Exclure :", bg=C_PANEL, fg=C_MUTED,
+                     font=("Segoe UI", 8)).pack(side="left")
             for stem in ALL_STEMS:
                 v = tk.BooleanVar(value=False); exclude_vars[stem] = v
                 ttk.Checkbutton(sub, text=STEM_LABELS[stem], variable=v).pack(side="left", padx=1)
@@ -1164,7 +1206,18 @@ class App:
             "enabled": enabled, "sliders": sliders, "intro": intro,
             "exclude_vars": exclude_vars, "is_custom": not exclude,
         }
-
+    def _available_stems(self):
+        """Stems réellement produits par le moteur sélectionné."""
+        if self.use_uvr6_var.get() and self.uvr_python and self.uvr_model_var.get():
+            return set(ALL_STEMS)          # on suppose 6 stems si modèle UVR6 choisi
+        return {"vocals", "drums", "bass", "other"}   # Demucs = 4 stems
+        
+   def _rebuild_presets(self):
+        if hasattr(self, "bt_frame") and self.bt_frame.winfo_exists():
+            self.bt_frame.destroy()
+            self.bt_widgets = {}
+            self._build_backing_section(self.right_inner)
+            
     def paste_clipboard(self):
         try:
             text = self.root.clipboard_get()

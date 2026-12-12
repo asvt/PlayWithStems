@@ -1212,7 +1212,7 @@ class App:
             return set(ALL_STEMS)          # on suppose 6 stems si modèle UVR6 choisi
         return {"vocals", "drums", "bass", "other"}   # Demucs = 4 stems
         
-   def _rebuild_presets(self):
+    def _rebuild_presets(self):
         if hasattr(self, "bt_frame") and self.bt_frame.winfo_exists():
             self.bt_frame.destroy()
             self.bt_widgets = {}

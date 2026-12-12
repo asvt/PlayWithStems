@@ -2,12 +2,15 @@ name: Build Installer
 on:
   push:
     branches: [main]
-    paths: ['PlayWithStems.py']
+    paths:
+      - 'PlayWithStems.py'
+      - '.github/workflows/build.yml'
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Increment version
         id: ver
         shell: pwsh
@@ -17,21 +20,27 @@ jobs:
           $new = $p -join '.'
           Set-Content version.txt $new
           echo "version=$new" >> $env:GITHUB_OUTPUT
+
       - name: Inject version
         shell: pwsh
         run: |
           $c = Get-Content PlayWithStems.py -Raw
           $c = $c -replace 'APP_VERSION = ".*?"', ('APP_VERSION = "' + '${{ steps.ver.outputs.version }}' + '"')
           Set-Content PlayWithStems.py $c
+
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
+
       - run: pip install pyinstaller tkinterdnd2
+
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name "PlayWithStems_v${{ steps.ver.outputs.version }}" --add-data "app.ico;." --hidden-import tkinterdnd2 PlayWithStems.py
+
       - name: Commit version
         run: |
           git config user.name "github-actions"; git config user.email "actions@github.com"
           git add version.txt; git commit -m "chore: bump v${{ steps.ver.outputs.version }}"; git push
+
       - uses: softprops/action-gh-release@v1
         with:
           tag_name: v${{ steps.ver.outputs.version }}

@@ -36,7 +36,7 @@ TORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu121"
 
 DEMUCS_MODEL = "htdemucs"
 
-# Paliers de volume disponibles (0%, 25%, 50%, 100% du volume initial)
+# Paliers de volume (0%, 25%, 50%, 75%, 100% du volume initial)
 VOLUME_LEVELS = [0.0, 0.25, 0.50, 0.75, 1.00]
 VOLUME_LABELS = ["0%", "25%", "50%", "75%", "100%"]
 
@@ -58,7 +58,7 @@ C_OK = "#3ddc97"; C_ENTRY = "#1a1b22"; C_WARN = "#ffb347"
 
 
 # ═══════════════════════════════════════════════════════════
-#  DÉTECTION UVR6
+#  DÉTECTION UVR6 (chemin + fichiers modèles)
 # ═══════════════════════════════════════════════════════════
 
 def find_uvr6():
@@ -72,24 +72,12 @@ def find_uvr6_models(uvr6_path):
     if not uvr6_path:
         return []
     models = []
-    # On parcourt tout l'arbre UVR6 à la recherche de fichiers modèle
     for root, dirs, files in os.walk(uvr6_path):
-        # On évite de descendre dans des dossiers trop lourds
         dirs[:] = [d for d in dirs if d.lower() not in ("cache", "logs", "__pycache__")]
         for f in files:
             if f.endswith((".pth", ".onnx", ".pt")) and "rembg" not in f.lower():
                 models.append(os.path.join(root, f))
     return models
-
-def find_uvr6_python(uvr6_path):
-    if not uvr6_path:
-        return None
-    # Recherche récursive bornée du python.exe d'UVR6
-    for root, dirs, files in os.walk(uvr6_path):
-        dirs[:] = [d for d in dirs if d.lower() not in ("cache", "logs")]
-        if "python.exe" in files:
-            return os.path.join(root, "python.exe")
-    return None
 
 
 # ═══════════════════════════════════════════════════════════
@@ -418,6 +406,38 @@ def full_install(progress_callback, use_cuda=False):
 
 
 # ═══════════════════════════════════════════════════════════
+#  MOTEUR UVR (audio-separator) : installation à la demande
+# ═══════════════════════════════════════════════════════════
+
+def is_audio_separator_installed():
+    """Vérifie si le moteur audio-separator est présent dans le Python embarqué."""
+    py = get_python_exe()
+    try:
+        r = subprocess.run([py, "-c", "import audio_separator"],
+                           capture_output=True, text=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def install_audio_separator(progress_callback):
+    """Installe audio-separator (moteur UVR) dans le Python embarqué de PWS."""
+    py = get_python_exe()
+    progress_callback("Installation du moteur UVR (audio-separator)...")
+    cmd = [py, "-m", "pip", "install", "--no-cache-dir",
+           "--trusted-host", "pypi.org", "--trusted-host", "files.pythonhosted.org",
+           "audio-separator"]
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
+    if r.returncode != 0:
+        install_log("ECHEC audio-separator : " + (r.stderr[:1200] if r.stderr else "inconnu"))
+        raise RuntimeError("Échec installation du moteur UVR :\n" +
+                           (r.stderr[:1000] if r.stderr else "inconnu"))
+    install_log("OK audio-separator installé")
+
+
+# ═══════════════════════════════════════════════════════════
 #  CHEMINS / UTILITAIRES
 # ═══════════════════════════════════════════════════════════
 
@@ -521,15 +541,12 @@ def separate_stems(input_wav, output_dir, python_demucs, log):
          "-o", output_dir, "--mp3", input_wav], log)
 
 
-def separate_stems_uvr(input_wav, output_dir, uvr_python, model_name, log):
-    """
-    Séparation via UVR6 en mode CLI (paquet 'audio-separator', le backend
-    utilisé par UVR6). Le modèle est sélectionné par son nom (sans extension).
-    """
-    cmd = [uvr_python, "-m", "audio_separator",
-           "--main_model", model_name,
-           "--input_file", input_wav,
-           "--output_dir", output_dir]
+def separate_stems_uvr(input_wav, output_dir, python_exe, model_path, log):
+    """Séparation via audio-separator (moteur UVR) dans le Python embarqué de PWS."""
+    cmd = [python_exe, "-m", "audio_separator",
+           "-i", input_wav,
+           "-o", output_dir,
+           "-m", os.path.basename(model_path)]
     run(cmd, log)
 
 
@@ -555,12 +572,9 @@ def detect_stems(stems_dir):
 # ═══════════════════════════════════════════════════════════
 #  FADE EN PALIERS (méthode fiable : volume + eval=frame)
 # ═══════════════════════════════════════════════════════════
-#
-#  Le volume reste à 100% jusqu'à start_sec, puis décroît par paliers
-#  de step_sec secondes : 100% -> 75% -> 50% -> 25% -> 0%.
-#  start_sec = 0  => le fade démarre dès le début (fade total ~20 s).
-#  start_sec = 15 => fade de 15 s à 35 s.   start_sec = 30 => 30 s à 50 s.
-#  On échappe les virgules de l'expression pour le parser de filtres FFmpeg.
+#  Volume constant à 100% jusqu'à start_sec, puis décroissance par paliers
+#  de step_sec s : 100% -> 75% -> 50% -> 25% -> 0%.
+#  start_sec = 0 => fade dès le début (~20 s). 15 => 15-35 s. 30 => 30-50 s.
 
 def build_step_fade_expression(start_sec, step_sec=5):
     levels = [1.0, 0.75, 0.50, 0.25, 0.0]
@@ -627,6 +641,28 @@ def build_base_presets(stems_found):
     return presets
 
 
+def apply_step_fade_to_intro(all_paths, all_vols, intro_sec, stems_dir,
+                             stem_names, out, ffmpeg, log):
+    """Applique le fade en paliers UNIQUEMENT à la/les piste(s) exclue(s)
+    (celle(s) ajoutée(s) pour l'intro). Les pistes incluses gardent leur volume."""
+    included = {find_stem(stems_dir, s) for s in stem_names}
+    faded_paths, faded_vols = [], []
+    for path, vol in zip(all_paths, all_vols):
+        if path in included:
+            faded_paths.append(path); faded_vols.append(vol)
+        else:
+            tmp = path + ".intro.mp3"
+            apply_step_fade(path, tmp, intro_sec, ffmpeg, log)
+            faded_paths.append(tmp); faded_vols.append(vol)
+    mix_tracks_with_volumes(faded_paths, faded_vols, out, ffmpeg, log)
+    for p in faded_paths:
+        if p.endswith(".intro.mp3"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
 def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
                           backing_options, custom_presets=None):
     stems_found = detect_stems(stems_dir)
@@ -642,7 +678,6 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
                 exclude = pconfig.get("exclude", [])
                 presets[pname] = [s for s in stems_found if s not in exclude]
 
-    # Pour retrouver les stems exclus (candidats au fade), on recalcule l'exclusion
     def excluded_stems_for(name):
         if name in BASE_PRESETS:
             return [s for s in BASE_PRESETS[name] if s in stems_found]
@@ -666,46 +701,18 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
         suffix = f"_{semitones:+d}" if semitones else ""
 
         if intro_sec is not None:
-            # Ajouter la/les piste(s) exclue(s) en mode "intro" (fade en paliers)
             all_paths = list(stem_paths)
             all_vols = list(volumes)
             for ex in excluded_stems_for(name):
                 all_paths.append(stems_found[ex])
-                all_vols.append(1.0)  # volume de base 100%, le fade le réduira
-            temp_mix = os.path.join(backings_dir, f"_temp_{base}_{name}.mp3")
-            mix_tracks_with_volumes(all_paths, all_vols, temp_mix, ffmpeg, log)
+                all_vols.append(1.0)
             out = os.path.join(backings_dir, f"{base}_{name}_intro{intro_sec}s{suffix}.mp3")
-            # Le fade s'applique au mix complet : les pistes incluses restent à volume
-            # constant (elles ne sont PAS affectées) — voir note ci-dessous.
-            apply_step_fade_to_intro(temp_mix, all_paths, all_vols, intro_sec,
-                                     stems_dir, stem_names, volumes_dict,
-                                     out, ffmpeg, log)
-            try:
-                os.remove(temp_mix)
-            except OSError:
-                pass
+            apply_step_fade_to_intro(all_paths, all_vols, intro_sec, stems_dir,
+                                     stem_names, out, ffmpeg, log)
         else:
             out = os.path.join(backings_dir, f"{base}_{name}{suffix}.mp3")
             mix_tracks_with_volumes(stem_paths, volumes, out, ffmpeg, log)
 
-def apply_step_fade_to_intro(temp_mix, all_paths, all_vols, intro_sec, stems_dir,
-                             stem_names, volumes_dict, out, ffmpeg, log):
-    """Version fiable : on pré-fade la piste exclue dans un fichier temporaire,
-    puis on mixe tout (pistes incluses + piste exclue déjà faded)."""
-    included = {find_stem(stems_dir, s) for s in stem_names}
-    faded_paths, faded_vols = [], []
-    for path, vol in zip(all_paths, all_vols):
-        if path in included:
-            faded_paths.append(path); faded_vols.append(vol)
-        else:
-            tmp = path + ".intro.mp3"
-            apply_step_fade(path, tmp, intro_sec, ffmpeg, log)  # fade sur CETTE piste seule
-            faded_paths.append(tmp); faded_vols.append(vol)
-    mix_tracks_with_volumes(faded_paths, faded_vols, out, ffmpeg, log)
-    for p in faded_paths:
-        if p.endswith(".intro.mp3"):
-            try: os.remove(p)
-            except OSError: pass
 
 # ═══════════════════════════════════════════════════════════
 #  PIPELINE PRINCIPAL
@@ -835,7 +842,7 @@ def show_log_window(log_path):
     txt.tag_configure("error", foreground="#ff6b6b")
 
 
-# ═══════════════════════════════════════════════════════════
+# ═════════════════
 #  THÈME COMMUN
 # ═══════════════════════════════════════════════════════════
 
@@ -861,11 +868,6 @@ def apply_theme():
     style.configure("Accent.TButton", background=C_ACCENT, foreground="#ffffff",
                     bordercolor=C_ACCENT, focusthickness=0, font=("Segoe UI", 10, "bold"),
                     padding=(14, 9))
-# ═══════════════════════════════════════════════════════════
-#  SUITE DE apply_theme()  (reprise de la ligne interrompue)
-# ═══════════════════════════════════════════════════════════
-#  NB : cette ligne complète celle restée inachevée dans la Partie 1 :
-#       style.map("Accent.TButton", background=[(  ...
     style.map("Accent.TButton", background=[("active", C_ACCENT_HOVER), ("disabled", C_BORDER)],
               foreground=[("disabled", C_MUTED)])
     style.configure("TButton", background=C_PANEL2, foreground=C_TEXT, bordercolor=C_BORDER,
@@ -880,12 +882,12 @@ def apply_theme():
 
 
 # ═══════════════════════════════════════════════════════════
-#  WIDGETS SPÉCIFIQUES : curseur de volume & sélecteur d'intro
+#  WIDGETS SPÉCIFIQUES
 # ═══════════════════════════════════════════════════════════
 
 class VolumeSlider(ttk.Frame):
-    """Curseur à 4 crans : 0%, 25%, 50%, 100% (snap au cran le plus proche)."""
-    def __init__(self, parent, label, default_idx=3):
+    """Curseur à 5 crans : 0/25/50/75/100% (snap au cran le plus proche)."""
+    def __init__(self, parent, label, default_idx=4):
         super().__init__(parent, style="Panel.TFrame")
         self.var = tk.IntVar(value=default_idx)
         tk.Label(self, text=label, bg=C_PANEL, fg=C_TEXT, width=8, anchor="w",
@@ -907,11 +909,12 @@ class VolumeSlider(ttk.Frame):
     def get_volume(self):
         return VOLUME_LEVELS[round(self.var.get())]
 
-
-class IntroSelector(ttk.Frame):
     def disable(self):
         self.scale.configure(state="disabled")
         self.lbl_val.configure(text="—", fg=C_MUTED)
+
+
+class IntroSelector(ttk.Frame):
     """Choix de la durée d'intro : Complet / 15 s / 30 s (fade en paliers ensuite)."""
     def __init__(self, parent, default=None):
         super().__init__(parent, style="Panel.TFrame")
@@ -1014,12 +1017,10 @@ class InstallWindow:
 #  INTERFACE PRINCIPALE
 # ═══════════════════════════════════════════════════════════
 
-# Stems affichés dans l'UI (les 6 stems UVR ; Demucs n'activera que les siens)
 ALL_STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other"]
 STEM_LABELS = {"vocals": "Voix", "drums": "Batterie", "bass": "Basse",
                "guitar": "Guitare", "piano": "Piano", "other": "Autres"}
 
-# Presets de base : nom -> liste des stems à EXCLURE
 BASE_PRESETS = {
     "Sans_Guitare": ["guitar", "other"],
     "Sans_Voix": ["vocals"],
@@ -1055,7 +1056,6 @@ class App:
         left.pack(side="left", fill="both", expand=True, padx=(0, 6))
         right.pack(side="right", fill="both", expand=True, padx=(6, 0))
 
-        # Panneau droit scrollable (contenu dense : curseurs + presets)
         canvas = tk.Canvas(right, bg=C_BG, highlightthickness=0)
         vsb = ttk.Scrollbar(right, orient="vertical", command=canvas.yview)
         self.right_inner = ttk.Frame(canvas)
@@ -1072,7 +1072,6 @@ class App:
         self.root.mainloop()
 
     def build_ui(self, left, right):
-        # Source
         box = ttk.LabelFrame(left, text="🎵  Source audio local ou URL YouTube")
         box.pack(fill="x", pady=4)
         self.input_box = tk.Text(box, height=4, width=62, font=("Segoe UI", 10),
@@ -1083,7 +1082,6 @@ class App:
         self.root.drop_target_register(DND_FILES)
         self.root.dnd_bind("<<Drop>>", self.drop)
 
-        # Transposition
         box = ttk.LabelFrame(left, text="🎚️  Transposition (nombre de demi-tons)")
         box.pack(fill="x", pady=4)
         self.semi_var = tk.IntVar(value=0)
@@ -1091,7 +1089,6 @@ class App:
         ttk.Spinbox(row, from_=-12, to=12, textvariable=self.semi_var, width=6).pack(side="left")
         ttk.Label(row, text="   (positif = plus aigu)").pack(side="left")
 
-        # Export
         box = ttk.LabelFrame(left, text="📁  Dossier de destination")
         box.pack(fill="x", pady=4)
         self.export_var = tk.StringVar()
@@ -1100,7 +1097,6 @@ class App:
         ttk.Button(row, text="📂 Choisir", command=self.choose_export).pack(side="left", padx=4)
         ttk.Button(row, text="📁 Ouvrir", command=self.open_export).pack(side="left", padx=4)
 
-        # Options
         box = ttk.LabelFrame(right, text="⚙️  Options")
         box.pack(fill="x", pady=4)
         self.rename_auto_var = tk.BooleanVar(value=True)
@@ -1110,7 +1106,6 @@ class App:
         ttk.Checkbutton(box, text="Remplacer les espaces par des _", variable=self.rename_underscores_var).pack(anchor="w", padx=10, pady=1)
         ttk.Checkbutton(box, text="Séparer les pistes (Demucs ou UVR6)", variable=self.stems_var).pack(anchor="w", padx=10, pady=1)
 
-        # Tempo
         box = ttk.LabelFrame(right, text="⏱️  Versions ralenties")
         box.pack(fill="x", pady=4)
         self.tempo_vars = {}
@@ -1123,101 +1118,163 @@ class App:
         box.pack(fill="x", pady=4)
         self.uvr6_path = find_uvr6()
         self.uvr6_models = find_uvr6_models(self.uvr6_path) if self.uvr6_path else []
-        self.uvr_python = find_uvr6_python(self.uvr6_path) if self.uvr6_path else None
+        self.uvr_python = get_python_exe()
         self.use_uvr6_var = tk.BooleanVar(value=False)
-        # ── DIAGNOSTIC TEMPORAIRE UVR6 (à supprimer ensuite) ──
-        messagebox.showinfo("Diagnostic UVR6",
-                            f"Chemin UVR6 : {self.uvr6_path}\n"
-                            f"Nb modèles : {len(self.uvr6_models)}\n"
-                            f"Python UVR6 : {self.uvr_python}")
-        # -------------------------------------------------------
-        if self.uvr6_path and self.uvr6_models and self.uvr_python:
+        self.uvr_model_var = tk.StringVar()
+        if self.uvr6_models:
             ttk.Checkbutton(box, text=f"Utiliser les modèles UVR6 ({len(self.uvr6_models)} détectés)",
                             variable=self.use_uvr6_var).pack(anchor="w", padx=10, pady=2)
-            self.uvr_model_var = tk.StringVar()
             names = [os.path.splitext(os.path.basename(m))[0] for m in self.uvr6_models]
             self.uvr_model_var.set(names[0] if names else "")
             self.uvr_combo = ttk.Combobox(box, textvariable=self.uvr_model_var,
                                           values=names, state="readonly")
             self.uvr_combo.pack(fill="x", padx=10, pady=2)
+            self.uvr_status = tk.StringVar(value="")
+            ttk.Label(box, textvariable=self.uvr_status, style="Muted.TLabel",
+                      justify="left").pack(anchor="w", padx=10, pady=2)
             ttk.Label(box, text="6 stems possibles (voix, batterie, basse,\nguitare, piano, autres) selon le modèle.",
                       style="Muted.TLabel", justify="left").pack(anchor="w", padx=10, pady=2)
+            self.use_uvr6_var.trace_add("write", self._on_uvr6_toggle)
         else:
-            ttk.Label(box, text="UVR6 non détecté — Demucs (htdemucs, 4 stems) utilisé.",
+            ttk.Label(box, text="Aucun modèle UVR6 détecté — Demucs (htdemucs, 4 stems) utilisé.",
                       style="Muted.TLabel").pack(anchor="w", padx=10, pady=4)
-            
-        self.use_uvr6_var.trace_add("write", lambda *a: self._rebuild_presets())
 
-        # ── Backing Tracks : presets + curseurs de volume + intro ──
-        box = ttk.LabelFrame(right, text="🥁  Backing Tracks (volume par piste · paliers 0/25/50/100%)")
-        box.pack(fill="x", pady=4)
-        self.bt_widgets = {}  # name -> {enabled, sliders{stem}, intro}
+        # ── Backing Tracks (méthode séparée pour rebuild dynamique) ──
+        self.bt_widgets = {}
+        self._build_backing_section(right)
 
-        for pname, plabel in BASE_PRESET_LABELS.items():
-            self._build_preset_row(box, pname, plabel, exclude=BASE_PRESETS[pname], default_on=True)
-
-        # Presets Custom (exclusion choisie par l'utilisateur)
-        for cname in CUSTOM_PRESETS:
-            self._build_preset_row(box, cname, cname.replace("_", " "), exclude=[], default_on=False)
-
-        # Bouton lancer
         bottom = ttk.Frame(self.root)
         bottom.pack(fill="x", pady=(4, 12))
         self.launch_btn = ttk.Button(bottom, text="🚀  Lancer le traitement",
                                      style="Accent.TButton", command=self.start)
         self.launch_btn.pack()
 
-    def _build_preset_row(self, container, pname, plabel, exclude, default_on):
-        """Construit un preset : case + curseurs de volume par stem inclus + sélecteur d'intro."""
+    # ── Installation à la demande du moteur UVR ──
+    def _on_uvr6_toggle(self, *args):
+        if not self.use_uvr6_var.get():
+            self._rebuild_presets()
+            return
+        if is_audio_separator_installed():
+            self.uvr_status.set("Moteur UVR prêt.")
+            self._rebuild_presets()
+            return
+        # Moteur absent -> installation à la demande
+        self.use_uvr6_var.set(False)
+        if not messagebox.askyesno(
+                "Activer UVR6",
+                "Le moteur UVR (audio-separator) n'est pas encore installé.\n"
+                "Voulez-vous l'installer maintenant (~200-400 Mo, 1 à 3 min) ?"):
+            return
+        self._install_uvr_async()
+
+    def _install_uvr_async(self):
+        win = tk.Toplevel(self.root)
+        win.title("Installation du moteur UVR")
+        win.geometry("420x140"); win.configure(bg=C_BG); win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, text="Installation du moteur UVR en cours...",
+                  foreground=C_ACCENT).pack(pady=(16, 4))
+        status = tk.StringVar(value="Préparation...")
+        ttk.Label(win, textvariable=status, style="Muted.TLabel").pack()
+        bar = ttk.Progressbar(win, length=360, mode="indeterminate")
+        bar.pack(pady=10)
+        bar.start(15)
+
+        def cb(msg):
+            self.root.after(0, lambda: status.set(str(msg)))
+
+        def work():
+            try:
+                install_audio_separator(cb)
+                self.root.after(0, lambda: self._finish_uvr_install(win, bar, True))
+            except Exception as e:
+                self.root.after(0, lambda: self._finish_uvr_install(win, bar, False, str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_uvr_install(self, win, bar, ok, err=""):
+        try:
+            bar.stop(); win.destroy()
+        except Exception:
+            pass
+        if ok:
+            self.use_uvr6_var.set(True)
+            self.uvr_status.set("Moteur UVR installé et prêt.")
+            self._rebuild_presets()
+        else:
+            self.use_uvr6_var.set(False)
+            messagebox.showerror("Échec moteur UVR",
+                                 f"Impossible d'installer le moteur UVR :\n\n{err}\n\n"
+                                 "Consultez install_log.txt. Demucs reste utilisable.")
+
+    # ── Stems disponibles selon le moteur ──
+    def _available_stems(self):
+        if (self.use_uvr6_var.get()
+                and getattr(self, "uvr_python", None)
+                and getattr(self, "uvr_model_var", None)
+                and self.uvr_model_var.get()):
+            return set(ALL_STEMS)
+        return {"vocals", "drums", "bass", "other"}
+
+    def _rebuild_presets(self):
+        if hasattr(self, "bt_frame") and self.bt_frame.winfo_exists():
+            self.bt_frame.destroy()
+        self.bt_widgets = {}
+        self._build_backing_section(self.right_inner)
+
+    def _build_backing_section(self, container):
+        box = ttk.LabelFrame(container,
+                             text="🥁  Backing Tracks (volume · paliers 0/25/50/75/100%)")
+        box.pack(fill="x", pady=4)
+        self.bt_frame = box
+        available = self._available_stems()
+        for pname, plabel in BASE_PRESET_LABELS.items():
+            self._build_preset_row(box, pname, plabel,
+                                   exclude=BASE_PRESETS[pname], default_on=True, available=available)
+        for cname in CUSTOM_PRESETS:
+            self._build_preset_row(box, cname, cname.replace("_", " "),
+                                   exclude=[], default_on=False, available=available)
+        if "guitar" not in available:
+            tk.Label(box, text="Mode Demucs : la guitare est fondue dans « Autres ».\n"
+                               "Activez UVR6 pour un stem Guitare/Piano dédié.",
+                     bg=C_PANEL, fg=C_WARN, font=("Segoe UI", 8),
+                     wraplength=300, justify="left").pack(anchor="w", padx=8, pady=2)
+
+    def _build_preset_row(self, container, pname, plabel, exclude, default_on, available):
         frame = ttk.LabelFrame(container, text=plabel)
         frame.pack(fill="x", padx=6, pady=3)
         enabled = tk.BooleanVar(value=default_on)
         ttk.Checkbutton(frame, text="Activer", variable=enabled).pack(anchor="w", padx=8, pady=1)
 
-        # Stems inclus = tous ceux qui ne sont pas exclus
         included = [s for s in ALL_STEMS if s not in exclude]
         sliders = {}
-        available = self._available_stems()
-        sliders = {}
         for stem in included:
-            sl = VolumeSlider(frame, STEM_LABELS[stem], default_idx=3)
+            sl = VolumeSlider(frame, STEM_LABELS[stem], default_idx=len(VOLUME_LEVELS) - 1)
             sl.pack(fill="x", padx=8)
             if stem not in available:
                 sl.disable()
             sliders[stem] = sl
-        if "guitar" not in available and "other" in included:
-            tk.Label(frame, text="Mode Demucs : la guitare est incluse dans « Autres ».",
-                     bg=C_PANEL, fg=C_WARN, font=("Segoe UI", 8), wraplength=260,
-                     justify="left").pack(anchor="w", padx=8)
+
         intro = IntroSelector(frame, default=None)
         intro.pack(anchor="w", padx=8, pady=2)
 
-        # Pour les presets custom : cases d'exclusion (modifiables)
         exclude_vars = {}
-        if not exclude:  # custom
+        if not exclude:
             sub = ttk.Frame(frame, style="Panel.TFrame"); sub.pack(fill="x", padx=8, pady=1)
             tk.Label(sub, text="Exclure :", bg=C_PANEL, fg=C_MUTED,
                      font=("Segoe UI", 8)).pack(side="left")
             for stem in ALL_STEMS:
                 v = tk.BooleanVar(value=False); exclude_vars[stem] = v
-                ttk.Checkbutton(sub, text=STEM_LABELS[stem], variable=v).pack(side="left", padx=1)
+                cb = ttk.Checkbutton(sub, text=STEM_LABELS[stem], variable=v)
+                cb.pack(side="left", padx=1)
+                if stem not in available:
+                    cb.state(["disabled"])
 
         self.bt_widgets[pname] = {
             "enabled": enabled, "sliders": sliders, "intro": intro,
             "exclude_vars": exclude_vars, "is_custom": not exclude,
         }
-    def _available_stems(self):
-        """Stems réellement produits par le moteur sélectionné."""
-        if self.use_uvr6_var.get() and self.uvr_python and self.uvr_model_var.get():
-            return set(ALL_STEMS)          # on suppose 6 stems si modèle UVR6 choisi
-        return {"vocals", "drums", "bass", "other"}   # Demucs = 4 stems
-        
-    def _rebuild_presets(self):
-        if hasattr(self, "bt_frame") and self.bt_frame.winfo_exists():
-            self.bt_frame.destroy()
-            self.bt_widgets = {}
-            self._build_backing_section(self.right_inner)
-            
+
     def paste_clipboard(self):
         try:
             text = self.root.clipboard_get()
@@ -1240,7 +1297,6 @@ class App:
             os.startfile(folder)
 
     def _collect_backing_options(self):
-        """Construit backing_options et custom_presets à partir de l'UI."""
         backing_options = {}
         custom_presets = {}
         for pname, w in self.bt_widgets.items():
@@ -1250,10 +1306,7 @@ class App:
             if w["is_custom"]:
                 exclude = [s for s, v in w["exclude_vars"].items() if v.get()]
                 custom_presets[pname] = {"enabled": enabled, "exclude": exclude}
-                # Les curseurs des stems exclus sont ignorés au mix
-                backing_options[pname] = {"enabled": enabled, "volumes": volumes, "intro": intro}
-            else:
-                backing_options[pname] = {"enabled": enabled, "volumes": volumes, "intro": intro}
+            backing_options[pname] = {"enabled": enabled, "volumes": volumes, "intro": intro}
         return backing_options, custom_presets
 
     def start(self):
@@ -1274,8 +1327,16 @@ class App:
         rename_underscores = self.rename_underscores_var.get()
         backing_options, custom_presets = self._collect_backing_options()
 
-        use_uvr6 = bool(self.use_uvr6_var.get() and self.uvr_python and self.uvr_model_var.get())
-        uvr_model = self.uvr_model_var.get() if use_uvr6 else None
+        use_uvr6 = bool(self.use_uvr6_var.get() and self.uvr_model_var.get())
+        uvr_model = None
+        if use_uvr6:
+            sel = self.uvr_model_var.get()
+            for m in self.uvr6_models:
+                if os.path.splitext(os.path.basename(m))[0] == sel:
+                    uvr_model = m
+                    break
+            if not uvr_model:
+                use_uvr6 = False
 
         self.launch_btn.configure(state="disabled", text="⏳  Traitement en cours...")
 

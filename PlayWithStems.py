@@ -347,19 +347,20 @@ def install_demucs(progress_callback):
 
 
 def install_audio_separator(progress_callback):
-    """Installe le moteur UVR (audio-separator) dans le Python embarqué."""
+    """Installe le moteur UVR (audio-separator) + onnxruntime dans le Python embarqué."""
     py = get_python_exe()
     progress_callback("Installation du moteur UVR (audio-separator)...")
-    cmd = [py, "-m", "pip", "install", "--no-cache-dir",
-           "--trusted-host", "pypi.org", "--trusted-host", "files.pythonhosted.org",
-           "audio-separator"]
-    r = subprocess.run(cmd, capture_output=True, text=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
-    if r.returncode != 0:
-        install_log("ECHEC audio-separator : " + (r.stderr[:1200] if r.stderr else "?"))
-        raise RuntimeError("Échec moteur UVR :\n" + (r.stderr[:1000] if r.stderr else "?"))
-    install_log("OK audio-separator installé")
-
+    # onnxruntime d'abord (moteur d'inférence requis par audio-separator)
+    for pkg in (["onnxruntime"], ["audio-separator"]):
+        cmd = [py, "-m", "pip", "install", "--no-cache-dir",
+               "--trusted-host", "pypi.org", "--trusted-host", "files.pythonhosted.org",
+               *pkg]
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
+        if r.returncode != 0:
+            install_log(f"ECHEC {' '.join(pkg)} : " + (r.stderr[:1200] if r.stderr else "?"))
+            raise RuntimeError(f"Échec {' '.join(pkg)} :\n" + (r.stderr[:1000] if r.stderr else "?"))
+    install_log("OK audio-separator + onnxruntime installés")
 
 def is_audio_separator_installed():
     py = get_python_exe()
@@ -812,18 +813,21 @@ def process(input_path, semitones, export_dir, separate,
             # DOSSIER DÉDIÉ par piste -> évite l'écrasement orig/modif (bug UVR)
             def run_separation(wav, tag):
                 out = os.path.join(stems_root, base_name + "_" + tag)
-                os.makedirs(out, exist_ok=True)
                 if use_uvr6 and uvr_python and uvr_models:
+                    os.makedirs(out, exist_ok=True)
                     try:
                         separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
                         return out
                     except Exception as e:
                         write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
-                separate_stems(wav, stems_root, py_demucs, log_path)
-                demucs_out = os.path.join(stems_root, DEMUCS_MODEL, base_name + "_" + tag)
-                if os.path.exists(demucs_out):
-                    os.rename(demucs_out, out)
-                return out
+    # Branche Demucs : on ne pré-crée PAS 'out' (sinon rename -> WinError 183)
+    separate_stems(wav, stems_root, py_demucs, log_path)
+    demucs_out = os.path.join(stems_root, DEMUCS_MODEL, base_name + "_" + tag)
+    if os.path.exists(demucs_out):
+        if os.path.exists(out):
+            force_delete_folder(out)          # sécurité si dossier résiduel
+        os.rename(demucs_out, out)
+    return out
 
             stems_orig = run_separation(wav_orig, "orig")
             if do_shift:

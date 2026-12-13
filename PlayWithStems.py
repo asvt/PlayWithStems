@@ -818,7 +818,7 @@ def process(input_path, semitones, export_dir, separate,
         try:
             separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
             return out
-        except Exception as e:
+         except Exception as e:
             write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
     # Branche Demucs : on ne pré-crée PAS 'out' (sinon rename -> WinError 183)
     separate_stems(wav, stems_root, py_demucs, log_path)

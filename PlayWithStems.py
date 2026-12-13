@@ -42,7 +42,7 @@ VOLUME_LABELS = ["0%", "25%", "50%", "75%", "100%"]
 
 # Stems connus (4 avec Demucs, jusqu'aux sous-éléments avec modèles UVR spécialisés)
 ALL_STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other",
-             "kick", "snare", "hihat", "cymbals", "tom", "piano"]
+             "kick", "snare", "hihat", "cymbals", "tom"]
 STEM_LABELS = {
     "vocals": "Voix", "drums": "Batterie", "bass": "Basse",
     "guitar": "Guitare", "piano": "Piano", "other": "Autres",
@@ -350,7 +350,6 @@ def install_audio_separator(progress_callback):
     """Installe le moteur UVR (audio-separator) + onnxruntime dans le Python embarqué."""
     py = get_python_exe()
     progress_callback("Installation du moteur UVR (audio-separator)...")
-    # onnxruntime d'abord (moteur d'inférence requis par audio-separator)
     for pkg in (["onnxruntime"], ["audio-separator"]):
         cmd = [py, "-m", "pip", "install", "--no-cache-dir",
                "--trusted-host", "pypi.org", "--trusted-host", "files.pythonhosted.org",
@@ -361,6 +360,7 @@ def install_audio_separator(progress_callback):
             install_log(f"ECHEC {' '.join(pkg)} : " + (r.stderr[:1200] if r.stderr else "?"))
             raise RuntimeError(f"Échec {' '.join(pkg)} :\n" + (r.stderr[:1000] if r.stderr else "?"))
     install_log("OK audio-separator + onnxruntime installés")
+
 
 def is_audio_separator_installed():
     py = get_python_exe()
@@ -634,9 +634,6 @@ def detect_stems(stems_dir):
 # ═══════════════════════════════════════════════════════════
 #  FADE EN PALIERS (volume + eval=frame, échappement \\,)
 # ═══════════════════════════════════════════════════════════
-#  start_sec = 0  -> fade dès le début
-#  start_sec = 15 -> plein volume 15 s puis descente
-#  fade_dur       -> durée totale du fade (4 paliers : 100->75->50->25->0%)
 
 def build_step_fade_expression(start_sec, fade_dur):
     levels = [1.0, 0.75, 0.50, 0.25, 0.0]
@@ -687,15 +684,6 @@ def mix_tracks_with_volumes(inputs, volumes, output, ffmpeg, log):
 
 def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
                           backing_options):
-    """
-    backing_options[preset] = {
-        "enabled": bool,
-        "include": [stem,...],          # stems GARDÉS (logique d'inclusion)
-        "volumes": {stem: 0..1},
-        "fade_start": int|None,         # None = pas de fade
-        "fade_dur": int,                # durée du fade (s)
-    }
-    """
     stems_found = detect_stems(stems_dir)
     if not stems_found:
         return
@@ -721,9 +709,6 @@ def create_backing_tracks(stems_dir, base, export_dir, semitones, ffmpeg, log,
                 if vol <= 0:
                     continue
                 path = stems_found[s]
-                # Le fade s'applique aux stems dont le volume est > 0 ET qui
-                # sont "assistants" : on fade TOUS les stems sélectionnés si
-                # fade_start est défini (la piste entière disparaît progressivement).
                 if fade_start is not None:
                     tmp = os.path.join(temp, f"{name}_{s}.mp3")
                     try:
@@ -827,25 +812,6 @@ def process(input_path, semitones, export_dir, separate,
                     os.rename(demucs_out, out)
                 return out
 
-            # DOSSIER DÉDIÉ par piste -> évite l'écrasement orig/modif (bug UVR)
-            def run_separation(wav, tag):
-    out = os.path.join(stems_root, base_name + "_" + tag)
-    if use_uvr6 and uvr_python and uvr_models:
-        os.makedirs(out, exist_ok=True)
-            try:
-            separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
-            return out
-        except Exception as e:
-            write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
-    # Branche Demucs : on ne pré-crée PAS 'out' (sinon rename -> WinError 183)
-    separate_stems(wav, stems_root, py_demucs, log_path)
-    demucs_out = os.path.join(stems_root, DEMUCS_MODEL, base_name + "_" + tag)
-    if os.path.exists(demucs_out):
-        if os.path.exists(out):
-            force_delete_folder(out)          # sécurité si dossier résiduel
-        os.rename(demucs_out, out)
-    return out
-
             stems_orig = run_separation(wav_orig, "orig")
             if do_shift:
                 stems_shift = run_separation(wav_shift, "modif")
@@ -861,8 +827,6 @@ def process(input_path, semitones, export_dir, separate,
     except Exception as e:
         write_log(log_path, f"[FATAL] {e}")
         gui.root.after(0, lambda: show_log_window(log_path))
-
-
 def show_log_window(log_path):
     win = tk.Toplevel()
     win.title("Logs"); win.geometry("900x600"); win.configure(bg=C_BG)
@@ -977,15 +941,13 @@ class StepSlider(ttk.Frame):
 class FadeRow(ttk.Frame):
     """
     UNE seule ligne de réglage du fade pour un backing track :
-      - 'Début du fade' : 0 = dès le début, 5,10,...,60 s (0 s = piste qui disparaît
-        progressivement dès le départ ; sinon plein volume jusqu'à ce point).
+      - 'Début du fade' : 0 = dès le début, 5,10,...,60 s.
       - 'Durée du fade' : 5,10,...,60 s (descendance 100->75->50->25->0%).
-    'Aucun fade' => la piste est retirée totalement dès le début (comportement
-    'sans voix' classique).
+    'Aucun fade' => la piste est retirée totalement dès le début.
     """
     def __init__(self, parent):
         super().__init__(parent, style="Panel.TFrame")
-        self.none_var = tk.BooleanVar(value=False)  # False = fade actif par défaut
+        self.none_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(self, text="Aucun fade (retrait total)",
                         variable=self.none_var, command=self._toggle).pack(anchor="w", padx=2)
         row = ttk.Frame(self, style="Panel.TFrame"); row.pack(fill="x")
@@ -1001,12 +963,9 @@ class FadeRow(ttk.Frame):
             s.configure(state=state)
 
     def get(self):
-        """Retourne (fade_start, fade_dur). fade_start=None si aucun fade."""
         if self.none_var.get():
             return None, 20
         return self.start.get(), self.dur.get()
-
-
 # ═══════════════════════════════════════════════════════════
 #  FENÊTRE D'INSTALLATION
 # ═══════════════════════════════════════════════════════════
@@ -1095,7 +1054,6 @@ class InstallWindow:
 #  INTERFACE PRINCIPALE
 # ═══════════════════════════════════════════════════════════
 
-# Ordre d'affichage des presets de base (demande utilisateur)
 BASE_PRESET_ORDER = [
     ("Sans_Voix", "Sans voix", ["vocals"]),
     ("Sans_Guitare", "Sans guitare", ["guitar", "other"]),
@@ -1126,7 +1084,6 @@ class App:
         left.pack(side="left", fill="both", expand=False, padx=(0, 6))
         right.pack(side="right", fill="both", expand=True, padx=(6, 0))
 
-        # Colonne droite scrollable (entièrement dédiée aux Backing Tracks)
         canvas = tk.Canvas(right, bg=C_BG, highlightthickness=0)
         vsb = ttk.Scrollbar(right, orient="vertical", command=canvas.yview)
         self.right_inner = ttk.Frame(canvas)
@@ -1143,7 +1100,6 @@ class App:
         self.root.mainloop()
 
     def build_ui(self, left, right):
-        # ── Source ──
         box = ttk.LabelFrame(left, text="🎵  Source audio local ou URL YouTube")
         box.pack(fill="x", pady=4)
         self.input_box = tk.Text(box, height=4, width=52, font=("Segoe UI", 10),
@@ -1154,7 +1110,6 @@ class App:
         self.root.drop_target_register(DND_FILES)
         self.root.dnd_bind("<<Drop>>", self.drop)
 
-        # ── Transposition ──
         box = ttk.LabelFrame(left, text="🎚️  Transposition (nombre de demi-tons)")
         box.pack(fill="x", pady=4)
         self.semi_var = tk.IntVar(value=0)
@@ -1162,7 +1117,6 @@ class App:
         ttk.Spinbox(row, from_=-12, to=12, textvariable=self.semi_var, width=6).pack(side="left")
         ttk.Label(row, text="   (positif = plus aigu)").pack(side="left")
 
-        # ── Dossier de destination ──
         box = ttk.LabelFrame(left, text="📁  Dossier de destination")
         box.pack(fill="x", pady=4)
         self.export_var = tk.StringVar()
@@ -1171,7 +1125,6 @@ class App:
         ttk.Button(row, text="📂 Choisir", command=self.choose_export).pack(side="left", padx=4)
         ttk.Button(row, text="📁 Ouvrir", command=self.open_export).pack(side="left", padx=4)
 
-        # ── Options (SOUS le dossier de destination, comme demandé) ──
         box = ttk.LabelFrame(left, text="⚙️  Options")
         box.pack(fill="x", pady=4)
         self.rename_auto_var = tk.BooleanVar(value=True)
@@ -1183,7 +1136,6 @@ class App:
                         variable=self.rename_underscores_var).pack(anchor="w", padx=10, pady=1)
         ttk.Checkbutton(box, text="Séparer les pistes", variable=self.stems_var).pack(anchor="w", padx=10, pady=1)
 
-        # ── Moteur de séparation (AU-DESSUS des versions ralenties) ──
         box = ttk.LabelFrame(left, text="🔊  Moteur de séparation")
         box.pack(fill="x", pady=4)
         self.uvr6_path = find_uvr6()
@@ -1197,7 +1149,6 @@ class App:
             self.uvr_status = tk.StringVar(value="Cochez les modèles à combiner (multi-stems).")
             ttk.Label(box, textvariable=self.uvr_status, style="Muted.TLabel",
                       justify="left").pack(anchor="w", padx=10, pady=2)
-            # Liste scrollable des modèles cochables
             mdl_frame = ttk.Frame(box); mdl_frame.pack(fill="both", padx=10, pady=2)
             mdl_canvas = tk.Canvas(mdl_frame, bg=C_PANEL, height=120, highlightthickness=0)
             mvsb = ttk.Scrollbar(mdl_frame, orient="vertical", command=mdl_canvas.yview)
@@ -1217,7 +1168,6 @@ class App:
             ttk.Label(box, text="Aucun modèle UVR6 détecté — Demucs (htdemucs, 4 stems) utilisé.",
                       style="Muted.TLabel", wraplength=300, justify="left").pack(anchor="w", padx=10, pady=4)
 
-        # ── Versions ralenties ──
         box = ttk.LabelFrame(left, text="⏱️  Versions ralenties")
         box.pack(fill="x", pady=4)
         self.tempo_vars = {}
@@ -1225,7 +1175,6 @@ class App:
             var = tk.BooleanVar(); self.tempo_vars[pct / 100] = var
             ttk.Checkbutton(box, text=f"{pct} %", variable=var).pack(anchor="w", padx=10, pady=1)
 
-        # ── Backing Tracks (colonne droite) ──
         self.bt_widgets = {}
         self._build_backing_section(right)
 
@@ -1235,7 +1184,6 @@ class App:
                                      style="Accent.TButton", command=self.start)
         self.launch_btn.pack()
 
-    # ── Installation à la demande du moteur UVR ──
     def _on_uvr6_toggle(self, *args):
         if not self.use_uvr6_var.get():
             self._rebuild_presets(); return
@@ -1287,12 +1235,9 @@ class App:
                                  f"Impossible d'installer le moteur UVR :\n\n{err}\n\n"
                                  "Consultez install_log.txt. Demucs reste utilisable.")
 
-    # ── Stems disponibles selon les modèles cochés ──
     def _available_stems(self):
         if not (self.use_uvr6_var.get() and any(v.get() for v in self.uvr_model_vars.values())):
             return {"vocals", "drums", "bass", "other"}
-        # On ne peut pas deviner les tiges exactes d'un modèle sans l'exécuter :
-        # en mode UVR multi-modèles, on expose l'ensemble des stems connus.
         return set(ALL_STEMS)
 
     def _rebuild_presets(self):
@@ -1325,8 +1270,6 @@ class App:
         enabled = tk.BooleanVar(value=default_on)
         ttk.Checkbutton(frame, text="Activer", variable=enabled).pack(anchor="w", padx=8, pady=1)
 
-        # Logique d'INCLUSION : on liste les stems GARDÉS -> « Autres » apparaît
-        # toujours sauf exclusion explicite (corrige le bug des presets guitare).
         included = [s for s in ALL_STEMS if s not in exclude]
         sliders = {}
         for stem in included:
@@ -1336,12 +1279,11 @@ class App:
                 sl.disable()
             sliders[stem] = sl
 
-        # UNE seule ligne de fade (début + durée), pas de ligne ajoutée par option.
         fade = FadeRow(frame)
         fade.pack(fill="x", padx=8, pady=2)
 
         exclude_vars = {}
-        if not exclude:  # presets Custom : choix des stems à exclure
+        if not exclude:
             sub = ttk.Frame(frame, style="Panel.TFrame"); sub.pack(fill="x", padx=8, pady=1)
             tk.Label(sub, text="Exclure :", bg=C_PANEL, fg=C_MUTED,
                      font=("Segoe UI", 8)).pack(side="left")

@@ -811,15 +811,15 @@ def process(input_path, semitones, export_dir, separate,
             os.makedirs(stems_root, exist_ok=True)
 
             # DOSSIER DÉDIÉ par piste -> évite l'écrasement orig/modif (bug UVR)
-            def run_separation(wav, tag):
-                out = os.path.join(stems_root, base_name + "_" + tag)
-                if use_uvr6 and uvr_python and uvr_models:
-                    os.makedirs(out, exist_ok=True)
-                    try:
-                        separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
-                        return out
-                    except Exception as e:
-                        write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
+    def run_separation(wav, tag):
+    out = os.path.join(stems_root, base_name + "_" + tag)
+    if use_uvr6 and uvr_python and uvr_models:
+        os.makedirs(out, exist_ok=True)
+        try:
+            separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
+            return out
+        except Exception as e:
+            write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
     # Branche Demucs : on ne pré-crée PAS 'out' (sinon rename -> WinError 183)
     separate_stems(wav, stems_root, py_demucs, log_path)
     demucs_out = os.path.join(stems_root, DEMUCS_MODEL, base_name + "_" + tag)

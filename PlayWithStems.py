@@ -810,15 +810,48 @@ def process(input_path, semitones, export_dir, separate,
             stems_root = os.path.join(export_dir, "PistesSeparees")
             os.makedirs(stems_root, exist_ok=True)
 
+            def run_separation(wav, tag):
+                out = os.path.join(stems_root, base_name + "_" + tag)
+                if use_uvr6 and uvr_python and uvr_models:
+                    os.makedirs(out, exist_ok=True)
+                    try:
+                        separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
+                        return out
+                    except Exception as e:
+                        write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
+                separate_stems(wav, stems_root, py_demucs, log_path)
+                demucs_out = os.path.join(stems_root, DEMUCS_MODEL, base_name + "_" + tag)
+                if os.path.exists(demucs_out):
+                    if os.path.exists(out):
+                        force_delete_folder(out)
+                    os.rename(demucs_out, out)
+                return out
+
+            stems_orig = run_separation(wav_orig, "orig")
+            if do_shift:
+                stems_shift = run_separation(wav_shift, "modif")
+                create_backing_tracks(stems_shift, base_name, export_dir, semitones,
+                                      ffmpeg, log_path, backing_options)
+            create_backing_tracks(stems_orig, base_name, export_dir, 0,
+                                  ffmpeg, log_path, backing_options)
+            force_delete_folder(os.path.join(stems_root, DEMUCS_MODEL))
+
+        force_delete_folder(temp)
+        write_log(log_path, "=== END PROCESS ===")
+        gui.root.after(0, lambda: messagebox.showinfo("Terminé", "Traitement terminé."))
+    except Exception as e:
+        write_log(log_path, f"[FATAL] {e}")
+        gui.root.after(0, lambda: show_log_window(log_path))
+
             # DOSSIER DÉDIÉ par piste -> évite l'écrasement orig/modif (bug UVR)
-    def run_separation(wav, tag):
+            def run_separation(wav, tag):
     out = os.path.join(stems_root, base_name + "_" + tag)
     if use_uvr6 and uvr_python and uvr_models:
         os.makedirs(out, exist_ok=True)
-        try:
+            try:
             separate_stems_uvr(wav, out, uvr_python, uvr_models, log_path)
             return out
-         except Exception as e:
+        except Exception as e:
             write_log(log_path, f"[WARN] UVR6 échoué, repli Demucs: {e}")
     # Branche Demucs : on ne pré-crée PAS 'out' (sinon rename -> WinError 183)
     separate_stems(wav, stems_root, py_demucs, log_path)

@@ -827,22 +827,6 @@ def process(input_path, semitones, export_dir, separate,
                     os.rename(demucs_out, out)
                 return out
 
-            stems_orig = run_separation(wav_orig, "orig")
-            if do_shift:
-                stems_shift = run_separation(wav_shift, "modif")
-                create_backing_tracks(stems_shift, base_name, export_dir, semitones,
-                                      ffmpeg, log_path, backing_options)
-            create_backing_tracks(stems_orig, base_name, export_dir, 0,
-                                  ffmpeg, log_path, backing_options)
-            force_delete_folder(os.path.join(stems_root, DEMUCS_MODEL))
-
-        force_delete_folder(temp)
-        write_log(log_path, "=== END PROCESS ===")
-        gui.root.after(0, lambda: messagebox.showinfo("Terminé", "Traitement terminé."))
-    except Exception as e:
-        write_log(log_path, f"[FATAL] {e}")
-        gui.root.after(0, lambda: show_log_window(log_path))
-
             # DOSSIER DÉDIÉ par piste -> évite l'écrasement orig/modif (bug UVR)
             def run_separation(wav, tag):
     out = os.path.join(stems_root, base_name + "_" + tag)

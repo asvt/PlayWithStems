@@ -36,6 +36,14 @@ jobs:
       - name: Build EXE
         run: pyinstaller --onefile --windowed --name "PlayWithStems_v${{ steps.ver.outputs.version }}" --icon "app.ico" ` --add-data "app.ico;." --hidden-import tkinterdnd2 PlayWithStems.py
 
+      - name: Create Release
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: ${{ steps.version.outputs.tag }}
+        files: |
+          dist/PlayWithStems_v${{ steps.version.outputs.version }}.exe
+          app.ico
+          
       - name: Commit version
         run: |
           git config user.name "github-actions"; git config user.email "actions@github.com"

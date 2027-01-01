@@ -1,10 +1,12 @@
 name: Build Installer
+
 on:
   push:
     branches: [main]
     paths:
       - 'PlayWithStems.py'
       - '.github/workflows/build.yml'
+
 jobs:
   build:
     runs-on: windows-latest
@@ -20,6 +22,7 @@ jobs:
           $new = $p -join '.'
           Set-Content version.txt $new
           echo "version=$new" >> $env:GITHUB_OUTPUT
+          echo "tag=v$new" >> $env:GITHUB_OUTPUT
 
       - name: Inject version
         shell: pwsh
@@ -29,27 +32,27 @@ jobs:
           Set-Content PlayWithStems.py $c
 
       - uses: actions/setup-python@v5
-        with: { python-version: '3.11' }
+        with:
+          python-version: '3.11'
 
-      - run: pip install pyinstaller tkinterdnd2
+      - name: Install build deps
+        run: pip install pyinstaller tkinterdnd2
 
       - name: Build EXE
-        run: pyinstaller --onefile --windowed --name "PlayWithStems_v${{ steps.ver.outputs.version }}" --icon "app.ico" ` --add-data "app.ico;." --hidden-import tkinterdnd2 PlayWithStems.py
+        run: pyinstaller --onefile --windowed --name "PlayWithStems_v${{ steps.ver.outputs.version }}" --icon "app.ico" --add-data "app.ico;." --hidden-import tkinterdnd2 PlayWithStems.py
 
       - name: Create Release
-      uses: softprops/action-gh-release@v1
-      with:
-        tag_name: ${{ steps.version.outputs.tag }}
-        files: |
-          dist/PlayWithStems_v${{ steps.version.outputs.version }}.exe
-          app.ico
-          
-      - name: Commit version
-        run: |
-          git config user.name "github-actions"; git config user.email "actions@github.com"
-          git add version.txt; git commit -m "chore: bump v${{ steps.ver.outputs.version }}"; git push
-
-      - uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v1
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          files: dist/PlayWithStems_v${{ steps.ver.outputs.version }}.exe
+          tag_name: ${{ steps.ver.outputs.tag }}
+          files: |
+            dist/PlayWithStems_v${{ steps.ver.outputs.version }}.exe
+            app.ico
+
+      - name: Commit version bump
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add version.txt
+          git commit -m "chore: bump v${{ steps.ver.outputs.version }}"
+          git push
